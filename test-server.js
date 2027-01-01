@@ -97,6 +97,17 @@ function startFakeHomeAssistant() {
     ['sensor.nursery', 'Nursery Temperature', 'unavailable', '°C', 'temperature'],
     ['sensor.co2', 'Office CO2', '1012', 'ppm', 'carbon_dioxide'],
   ].map(([id, name, state, unit, kind]) => [id, { entity_id: id, state, attributes: { friendly_name: name, unit_of_measurement: unit, device_class: kind } }]));
+  const add = (id, state, attributes) => states.set(id, { entity_id: id, state, attributes });
+  add('climate.hall', 'heat', {
+    friendly_name: 'Hallway', hvac_modes: ['off', 'heat', 'cool', 'heat_cool'], hvac_action: 'heating', min_temp: 45, max_temp: 95,
+    current_temperature: 68, current_humidity: 41, temperature: 70, target_temp_low: null, target_temp_high: null,
+  });
+  add('vacuum.robo', 'docked', {
+    friendly_name: 'Robot Vacuum', supported_features: 4 + 8 + 16 + 32 + 512 + 8192, fan_speed: 'standard', fan_speed_list: ['quiet', 'standard', 'max'],
+  });
+  const setMode = (a, mode) => Object.assign(a, mode === 'heat_cool' ? { temperature: null, target_temp_low: 66, target_temp_high: 74 }
+    : { temperature: mode === 'off' ? null : 70, target_temp_low: null, target_temp_high: null }, { hvac_action: mode === 'off' ? 'off' : 'idle' });
+  const VACUUM = { start: 'cleaning', pause: 'paused', stop: 'idle', return_to_base: 'returning' };
 
   const server = http.createServer(async (req, res) => {
     const send = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
@@ -105,7 +116,13 @@ function startFakeHomeAssistant() {
     if (kind === 'states') return a ? send(states.has(a) ? 200 : 404, states.get(a) || {}) : send(200, [...states.values()]);
     let body = '';
     for await (const chunk of req) body += chunk;
-    const entity = states.get(JSON.parse(body).entity_id);
+    const { entity_id: id, ...data } = JSON.parse(body);
+    const entity = states.get(id);
+    if (process.env.MOCK_LOG) console.log('HA', a, service, JSON.stringify(data));
+    if (a === 'vacuum') entity.state = VACUUM[service] || entity.state;
+    if (service === 'set_fan_speed') entity.attributes.fan_speed = data.fan_speed;
+    if (service === 'set_temperature') Object.assign(entity.attributes, data);
+    if (service === 'set_hvac_mode') { entity.state = data.hvac_mode; setMode(entity.attributes, data.hvac_mode); }
     if (service === 'turn_on') entity.state = 'on';
     if (service === 'turn_off') entity.state = 'off';
     if (service === 'toggle') entity.state = entity.state === 'on' ? 'off' : 'on';
@@ -167,7 +184,7 @@ startFakeHomeAssistant().then((haPort) => {
         body: landscape(width, height),
       }),
       spotify: fakeSpotify(),
-      ha: createHomeAssistant({ url, token: TOKEN, entities: 'light.bedroom,light.desk,switch.fan,scene.movie,sensor.temperature,sensor.humidity,sensor.nursery,sensor.co2' }),
+      ha: createHomeAssistant({ url, token: TOKEN, entities: 'light.bedroom,light.desk,switch.fan,scene.movie,sensor.temperature,sensor.humidity,sensor.nursery,sensor.co2,climate.hall,vacuum.robo' }),
     },
   });
   app.listen(PORT, '127.0.0.1', () => console.log(`Test server with mock data on http://localhost:${PORT}`));

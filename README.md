@@ -46,10 +46,10 @@ Without a touchscreen, use the arrow keys, or click the bar at the bottom of the
 | Card | Shows |
 |---|---|
 | Clock | Time and date |
-| Weather | Current conditions (OpenMeteo, no key needed) |
-| Forecast | 5 days; tap a day for the hours |
+| Weather | Current conditions; tap for the hours (OpenMeteo, no key needed) |
+| Forecast | 5 days; tap a day for its temperature curve and chance of rain, then tap an hour for details |
 | Calendar | The next 24 hours or 7 days from Google Calendar |
-| Home controls | The Home Assistant buttons you pick; add one card per room |
+| Home controls | The Home Assistant buttons you pick, including thermostats and robot vacuums; add one card per room |
 | Sensors | Temperature, humidity and other Home Assistant readings |
 | Timer | Countdown and Pomodoro; tap the time to set any length. The screen flashes when it ends |
 | Spotify | The current song on any device, with play, skip, volume and device buttons (optional) |
@@ -134,6 +134,8 @@ Changes save as you go to `cards.json` and appear on every connected display. Ta
 
 Only entities shown on the display can be controlled. Locks and other types you list are shown read-only.
 
+Tap a thermostat to set its temperature and mode, or a robot vacuum to start, pause, dock or find it and set its suction. Only what the device supports is shown.
+
 To see readings, add the **Sensors** card. Any `sensor.` entity works there, such as CO2 or power, if you list it in `HA_ENTITIES`. After adding devices to Home Assistant, restart the display so it finds them.
 
 ### Spotify (optional)
@@ -195,7 +197,7 @@ SmartDisplayPi/
 ├── setup-oauth.js        # One-time Google sign-in
 ├── setup-spotify.js      # One-time Spotify sign-in
 ├── test-server.js        # The real app with mock data and a fake Home Assistant
-├── public/               # cards.js (card types), app.js (pages, editing), styles.css, index.html
+├── public/               # cards.js (card types), devices.js (thermostats, vacuums), hourly.js (forecast), app.js (pages, editing), styles.css, index.html
 ├── cards.json            # Your card layout (created when you first edit)
 ├── kiosk.sh              # cage + Chromium launcher
 ├── cursors/              # Invisible mouse cursor for the kiosk

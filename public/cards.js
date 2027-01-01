@@ -14,9 +14,10 @@ import {
     agendaHtml, compass, condition, escapeHtml, formatDate, formatMinutes, formatTime, icon,
     round, sanitize, upcoming, uvClass, weatherIcon, windArrow,
 } from './util.js';
+import { deviceState, hasPanel, isBusy } from './devices.js';
 import { openWheels } from './wheels.js';
 
-const HA_ICONS = { light: 'bulb', scene: 'spark', script: 'spark', cover: 'home', sensor: 'note', binary_sensor: 'note' };
+const HA_ICONS = { light: 'bulb', scene: 'spark', script: 'spark', cover: 'home', climate: 'thermometer', vacuum: 'vacuum', sensor: 'note', binary_sensor: 'note' };
 const SENSOR_ICONS = { temperature: 'thermometer', humidity: 'drop', moisture: 'drop' };
 
 const isSensor = (e) => e.id.startsWith('sensor.');
@@ -81,7 +82,7 @@ export const CARD_TYPES = {
     weather: {
         name: 'Weather',
         icon: 'sun',
-        about: 'Conditions right now',
+        about: 'Conditions right now, tap for hours',
         sizes: ['wide', 'small'],
         tone({ data }) {
             const code = data.weather?.current?.weather_code;
@@ -91,11 +92,12 @@ export const CARD_TYPES = {
         render(card, { data }) {
             const now = data.weather?.current;
             if (!now) return empty('No weather yet');
-            return `<div class="weather-main">${weatherIcon(now.weather_code)}<strong>${round(now.temperature_2m)}°</strong></div>
+            return `<button class="weather-open" data-do="hours"><div class="weather-main">${weatherIcon(now.weather_code)}<strong>${round(now.temperature_2m)}°</strong></div>
                 <div>${condition(now.weather_code)}</div>
                 <small class="not-small">${round(now.relative_humidity_2m)}% humidity · ${windArrow(now.wind_direction_10m)}
-                ${round(now.wind_speed_10m)} mph ${compass(now.wind_direction_10m)} · gusts to ${round(now.wind_gusts_10m)} mph</small>`;
+                ${round(now.wind_speed_10m)} mph ${compass(now.wind_direction_10m)} · gusts to ${round(now.wind_gusts_10m)} mph</small></button>`;
         },
+        actions: { hours: (element, card, app) => app.openForecast(0) },
     },
 
     forecast: {
@@ -120,18 +122,7 @@ export const CARD_TYPES = {
             }).join('')}</div>`;
         },
         actions: {
-            hours(element, card, app) {
-                const { daily, hourly } = app.data.weather;
-                const date = daily.time[element.dataset.day];
-                app.openSheet(formatDate(new Date(`${date}T00:00:00`), { weekday: 'long', month: 'long', day: 'numeric' }),
-                    `<div class="hourly-grid">${hourly.time.map((time, i) => (time.startsWith(date) ? `<div class="hour">
-                        <small>${formatTime(new Date(time))}</small>${weatherIcon(hourly.weather_code[i])}
-                        <strong>${round(hourly.temperature_2m[i])}°F</strong>
-                        <small>${hourly.precipitation_probability[i] ?? '–'}% rain</small>
-                        <small class="${uvClass(hourly.uv_index[i])}">UV ${hourly.uv_index[i] ?? '–'}</small>
-                        <small>${round(hourly.wind_speed_10m[i])} mph</small></div>` : '')).join('')}</div>
-                    <p class="credit">Weather by Open-Meteo.com</p>`, 'wide');
-            },
+            hours: (element, card, app) => app.openForecast(Number(element.dataset.day)),
         },
     },
 
@@ -159,16 +150,24 @@ export const CARD_TYPES = {
             return `${notice ? `<p class="notice">${escapeHtml(notice)}</p>` : ''}
                 ${ha.online && !shown.length ? empty('No entities found. List some in HA_ENTITIES.') : ''}
                 <div class="ha-grid">${shown.map((e) => {
+                    const symbol = icon(HA_ICONS[e.id.split('.')[0]] || 'power');
+                    if (hasPanel(e)) {
+                        return `<button class="ha-button ${isBusy(e) ? 'on' : ''}" data-do="panel" data-id="${escapeHtml(e.id)}">${symbol}
+                            <span><strong>${escapeHtml(e.name)}</strong><small>${escapeHtml(deviceState(e))}</small></span></button>`;
+                    }
                     const action = HA_ACTIONS[e.id.split('.')[0]];
                     const on = ['on', 'open', 'playing'].includes(e.state);
                     const state = ['turn_on', 'press'].includes(action) && e.state !== 'unavailable' ? 'Tap to run' : isSensor(e) ? reading(e) : e.state;
                     return `<button class="ha-button ${on ? 'on' : ''} ${action ? '' : 'readonly'}" data-do="call" data-id="${escapeHtml(e.id)}"
                         data-service="${action || ''}" ${!action || !ha.online || e.state === 'unavailable' ? 'disabled' : ''}>
-                        ${icon(HA_ICONS[e.id.split('.')[0]] || 'power')}
+                        ${symbol}
                         <span><strong>${escapeHtml(e.name)}</strong><small>${escapeHtml(state)}</small></span></button>`;
                 }).join('')}</div>`;
         },
-        actions: { call: (element, card, app) => app.callHa(element) },
+        actions: {
+            call: (element, card, app) => app.callHa(element),
+            panel: (element, card, app) => app.openDevice(element.dataset.id),
+        },
     },
 
     sensors: {

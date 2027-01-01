@@ -89,10 +89,10 @@ function createApp({ sources, config, location, cardsFile }) {
     await hub.ha(); // makes sure the entity list is loaded
     await sources.ha.callService(req.params.domain, req.params.service, req.body);
     res.json({ ok: true });
-    // Devices settle after the call returns, so read back now and once more.
+    // Devices settle after the call returns, so read back now and twice more.
     const readBack = async () => hub.setHa(await sources.ha.getStates());
     await readBack();
-    setTimeout(readBack, 1500).unref();
+    for (const wait of [1500, 5000]) setTimeout(readBack, wait).unref();
   }));
 
   const requireSpotify = (req, res, next) =>
@@ -101,10 +101,14 @@ function createApp({ sources, config, location, cardsFile }) {
   app.get('/api/spotify/devices', requireSpotify, route(async (req, res) => res.json(await sources.spotify.getDevices())));
 
   app.post('/api/spotify/:action', requireSpotify, requireJson, express.json({ limit: '1kb' }), route(async (req, res) => {
-    await sources.spotify.control(req.params.action, req.body);
-    res.json({ ok: true });
-    // Spotify takes a moment to report the change, so look twice.
-    for (const wait of [400, 2000]) setTimeout(hub.readSpotify, wait).unref();
+    try {
+      await sources.spotify.control(req.params.action, req.body);
+      res.json({ ok: true });
+    } finally {
+      // Spotify takes a moment to report the change, so look twice. Also after
+      // an error, because a press that timed out may still have worked.
+      for (const wait of [400, 2000]) setTimeout(hub.readSpotify, wait).unref();
+    }
   }));
 
   app.use((error, req, res, next) => {
@@ -118,6 +122,8 @@ function createApp({ sources, config, location, cardsFile }) {
 function start() {
   require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
   const { env } = process;
+  // Node gives up on each address after 250 ms, too short for slow Wi-Fi.
+  require('net').setDefaultAutoSelectFamilyAttemptTimeout?.(1000);
   const { createGoogle } = require('./lib/google');
   const { createHomeAssistant } = require('./lib/home-assistant');
   const { createPhotos } = require('./lib/photos');

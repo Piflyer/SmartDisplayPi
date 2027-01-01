@@ -1,4 +1,6 @@
 import { CARD_TYPES } from './cards.js';
+import { deviceHtml, step } from './devices.js';
+import { hourlyHtml } from './hourly.js';
 import { Keyboard } from './keyboard.js';
 import { skyAt } from './sky.js';
 import { Timer } from './timer.js';
@@ -303,6 +305,7 @@ class SmartDisplay {
             this.fill(dots, Array.from({ length: this.pages.length + 1 }, (_, i) => `<i class="${i === this.page ? 'on' : ''}"></i>`).join(''));
         }
         this.renderHomePanel();
+        this.renderLive();
         if (this.page === 0) return this.renderAmbient();
         this.renderGreeting();
 
@@ -590,6 +593,11 @@ class SmartDisplay {
                 const item = this.findCard(card.dataset.id);
                 CARD_TYPES[item.type].actions[action](button, item, this);
             } else if (action === 'call') this.callHa(button); // home panel
+            else if (action === 'panel') this.openDevice(button.dataset.id);
+            else if (action === 'device') this.deviceAction(button);
+            else if (action === 'warmer') this.warmer(button.dataset);
+            else if (action === 'day') this.pickForecast({ day: Number(button.dataset.day), hour: undefined });
+            else if (action === 'hour') this.pickForecast({ hour: Number(button.dataset.hour) });
         });
         $('sheetBody').addEventListener('input', ({ target }) => this.onEditorInput(target));
 
@@ -662,6 +670,8 @@ class SmartDisplay {
 
     openSheet(title, html, style = '') {
         this.editingId = null;
+        this.deviceId = null;
+        this.liveHtml = null;
         $('sheet').className = `modal ${style}`;
         $('sheetTitle').textContent = title;
         $('sheetBody').innerHTML = html;
@@ -699,20 +709,96 @@ class SmartDisplay {
 
     async callHa(button) {
         const { id, service } = button.dataset;
-        const name = button.querySelector('strong').textContent;
         button.classList.add('busy');
+        await this.callService(id, service);
+        button.classList.remove('busy');
+    }
+
+    async callService(id, service, data = {}) {
         try {
             const response = await fetch(`/api/ha/${id.split('.')[0]}/${service}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ entity_id: id }),
+                body: JSON.stringify({ ...data, entity_id: id }),
             });
-            this.haError = response.ok ? '' : `Could not control ${name}.`;
+            this.haError = response.ok ? '' : `Could not control ${this.data.ha?.entities.find((e) => e.id === id)?.name || id}.`;
         } catch {
             this.haError = 'The display server is not responding.';
         }
-        button.classList.remove('busy');
         this.render();
+        return !this.haError;
+    }
+
+    // The panel for one thermostat or vacuum. It follows the device while open.
+    openDevice(id) {
+        const entity = this.findDevice(id);
+        if (!entity) return;
+        this.closeModals();
+        this.haError = '';
+        this.openLive(entity.name, () => deviceHtml(this.findDevice(id), this.data.ha, this.haError));
+        this.deviceId = id;
+    }
+
+    // With the temperature being dialled in, until the thermostat reports it.
+    findDevice(id) {
+        const entity = this.data.ha?.entities.find((e) => e.id === id);
+        const dialled = this.dialled?.id === id && entity?.climate;
+        return dialled ? { ...entity, climate: { ...entity.climate, ...this.dialled.values } } : entity;
+    }
+
+    // Hour by hour, for the day picked. It moves on with the time while open.
+    openForecast(day, hour) {
+        if (!this.data.weather) return;
+        this.forecast = { day, hour };
+        this.openLive('Forecast', () => hourlyHtml(this.data.weather, this.forecast.day, this.forecast.hour), 'wide');
+    }
+
+    pickForecast(change) {
+        Object.assign(this.forecast, change);
+        this.renderLive();
+    }
+
+    // A sheet whose content is drawn again whenever new data arrives.
+    openLive(title, html, style) {
+        this.openSheet(title, '<div class="live"></div>', style);
+        this.liveHtml = html;
+        this.renderLive();
+    }
+
+    renderLive() {
+        if (this.liveHtml && !$('sheet').hidden) this.fill($('sheetBody').firstElementChild, this.liveHtml());
+    }
+
+    // Several presses in a row become one request.
+    warmer({ name, direction }) {
+        const id = this.deviceId;
+        const entity = this.findDevice(id);
+        const values = { ...(this.dialled?.id === id && this.dialled.values), [name]: step(entity, name, Number(direction)) };
+        if (this.dialled?.id === id) clearTimeout(this.dialled.timer);
+        const dialled = { id, values };
+        this.dialled = dialled;
+        dialled.timer = setTimeout(async () => {
+            const { low, high, target } = { ...entity.climate, ...values };
+            const sent = await this.callService(id, 'set_temperature', name === 'target' ? { temperature: target } : { target_temp_low: low, target_temp_high: high });
+            // Some thermostats take a few seconds to report the new setting.
+            dialled.timer = setTimeout(() => this.forgetDialled(dialled), sent ? 6000 : 0);
+        }, 800);
+        this.renderLive();
+    }
+
+    forgetDialled(dialled) {
+        if (this.dialled !== dialled) return;
+        clearTimeout(dialled?.timer);
+        this.dialled = null;
+        this.render();
+    }
+
+    async deviceAction(button) {
+        const { service, body } = button.dataset;
+        if (service === 'set_hvac_mode') this.forgetDialled(this.dialled); // it belonged to the old mode
+        button.classList.add('busy');
+        await this.callService(this.deviceId, service, body ? JSON.parse(body) : {});
+        button.classList.remove('busy');
     }
 
     async spotify(action, options = {}) {

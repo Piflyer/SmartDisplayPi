@@ -420,6 +420,8 @@ strong.heading { font-size: 24px; font-weight: 400; line-height: 1.2; }
 .weather-main ~ :last-child,
 .size-small .weather-main + div { margin-bottom: auto; }
 
+.weather-open { flex: 1; display: flex; flex-direction: column; justify-content: inherit; padding: 0; border-radius: 0; background: none; text-align: left; }
+
 .forecast { flex: 1; display: flex; gap: 6px; }
 
 .forecast button {
@@ -507,11 +509,22 @@ h4:first-child { margin-top: 0; }
 .ha-button strong,
 .ha-button small { display: block; overflow-wrap: anywhere; }
 .ha-button strong { font-size: 15px; font-weight: 500; }
-.ha-button small { text-transform: capitalize; }
+.ha-button small::first-letter { text-transform: uppercase; }
 .ha-button.on { background: var(--yellow); color: var(--ink); }
 .ha-button.on small { color: #4a4636; }
 .ha-button.busy { opacity: 0.6; }
 .ha-button.readonly { opacity: 1; background: none; border: 1px solid #5f6368; }
+
+/* The panel of one thermostat or vacuum */
+.live fieldset { border: none; padding: 0; margin: 0; min-width: 0; }
+.live .row { gap: 8px; margin-bottom: 12px; }
+.device-state { margin: 0 0 12px; color: var(--muted); }
+.thermostat { display: flex; align-items: center; justify-content: center; gap: 24px; margin-bottom: 12px; }
+.thermostat button { width: 60px; height: 60px; padding: 0; border-radius: 50%; }
+.thermostat span { width: 130px; text-align: center; }
+.thermostat small { display: block; }
+.thermostat strong { font-size: 44px; font-weight: 400; line-height: 1.1; }
+.live .busy { opacity: 0.6; }
 
 .readings {
     flex: 1;
@@ -718,23 +731,35 @@ button.stat { align-items: flex-start; min-height: 0; padding: 0; border-radius:
 .picker .icon { font-size: 22px; color: var(--blue); }
 .picker strong, .picker small { display: block; }
 
-.hourly-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
-    gap: var(--gap);
-}
+/* Hourly forecast */
+.forecast-days { display: flex; gap: 6px; }
+.forecast-days button { flex: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 8px; padding: 0 6px; line-height: 1.2; }
+.forecast-days strong { font-weight: 500; }
+.forecast-days button.on { background: var(--blue); color: var(--ink); }
+.forecast-days button.on small { color: inherit; }
+.forecast-details { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; margin: 8px 0; }
+.forecast-details strong { font-size: 32px; font-weight: 400; line-height: 1.1; }
+.forecast-chart { position: relative; }
+.chart-row { position: relative; height: 22px; }
+.chart-row span { position: absolute; transform: translateX(-50%); white-space: nowrap; font-size: 14px; }
+.chart-row.times span { color: var(--muted); }
+.chart-row.symbols { height: 28px; }
+.chart-row.symbols span { font-size: 22px; line-height: 1; }
+.chart-row.temps { height: 100px; }
+.temps svg { position: absolute; width: 100%; height: 100%; }
+.temps .line { fill: none; stroke: var(--yellow); stroke-width: 2.5px; vector-effect: non-scaling-stroke; }
+.temps .area { fill: var(--yellow); opacity: 0.16; }
+.temps span { margin-top: -26px; font-weight: 500; }
+.temps i { position: absolute; width: 12px; height: 12px; margin: -6px; border: 2px solid var(--solid); border-radius: 50%; background: var(--yellow); }
+.chart-row.rain { height: 56px; margin-top: 6px; border-bottom: 1px solid #5f6368; }
+.rain i { position: absolute; bottom: 0; width: 2.8%; margin-left: -1.4%; border-radius: 4px 4px 0 0; background: #5b9bf3; }
+.rain span { margin-bottom: 1px; font-size: 13px; }
+.past { position: absolute; inset: 0 auto 0 0; background: var(--solid); opacity: 0.55; }
+.chart-hours { position: absolute; inset: 0; display: flex; }
+.chart-hours button { flex: 1; min-width: 0; padding: 0; border-radius: 8px; background: none; }
+.chart-hours button.on { background: rgba(255, 255, 255, 0.1); }
 
-.hour {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-    padding: 10px;
-    border-radius: 16px;
-    background: #303134;
-}
-
-.credit { margin-top: 12px; font-size: 13px; text-align: center; color: var(--muted); }
+.credit { margin: 8px 0 0; font-size: 13px; text-align: center; color: var(--muted); }
 
 /* Time wheels */
 #wheels { position: relative; display: flex; gap: 8px; margin: 0 20px; }
