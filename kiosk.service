@@ -1,15 +1,27 @@
 [Unit]
-Description=Kiosk
-Wants=graphical.target
-After=graphical.target
+Description=Smart Display Kiosk (cage + Chromium)
+Wants=smartdisplay.service dbus.socket systemd-logind.service
+After=smartdisplay.service dbus.socket systemd-logind.service systemd-user-sessions.service getty@tty1.service
+Conflicts=getty@tty1.service
+ConditionPathExists=/dev/tty0
 
 [Service]
-Environment="DISPLAY=:0"
 Type=simple
-ExecStart=/bin/bash /home/pi/SmartDisplayPi/kiosk.sh
-Restart=on-abort
 User=pi
-Group=pi
+# A login session on tty1 gives cage the display, input devices and XDG_RUNTIME_DIR.
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty1
+UtmpMode=user
+ExecStart=/bin/bash /home/pi/SmartDisplayPi/kiosk.sh
+Restart=always
+RestartSec=5
 
 [Install]
-WantedBy=graphical.target
+WantedBy=multi-user.target

@@ -4,225 +4,172 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Smart Display</title>
+    <link rel="icon" href="data:,">
     <link rel="stylesheet" href="styles.css">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
 </head>
 <body>
-    <div class="smart-display">
+    <!-- Icons, inline so no icon font has to be downloaded or kept in memory -->
+    <svg hidden xmlns="http://www.w3.org/2000/svg">
+        <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></symbol>
+        <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 19a4.5 4.5 0 0 1-.4-9A6 6 0 0 1 18 11.2 4 4 0 0 1 17.5 19z"/></symbol>
+        <symbol id="i-fog" viewBox="0 0 24 24"><path d="M4 8h16M6 12h12M4 16h16M8 20h8"/></symbol>
+        <symbol id="i-rain" viewBox="0 0 24 24"><path d="M7 15a4.5 4.5 0 0 1-.4-9A6 6 0 0 1 18 7.2 4 4 0 0 1 17.5 15zM8 18l-1 3M12.5 18l-1 3M17 18l-1 3"/></symbol>
+        <symbol id="i-snow" viewBox="0 0 24 24"><path d="M12 2v20M3.3 7l17.4 10M20.7 7L3.3 17M9 3.5l3 2.5 3-2.5M9 20.5l3-2.5 3 2.5"/></symbol>
+        <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L5 14h6l-1 8 9-13h-6z"/></symbol>
+        <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 2.5V7M16 2.5V7"/></symbol>
+        <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/></symbol>
+        <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11.5L12 4l9 7.5M5.5 10v10h13V10M10 20v-6h4v6"/></symbol>
+        <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5S3.5 15 3.5 9A4.7 4.7 0 0 1 12 6.5 4.7 4.7 0 0 1 20.5 9c0 6-8.5 11.5-8.5 11.5z"/></symbol>
+        <symbol id="i-timer" viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="8"/><path d="M12 9v4.5l3 2M9.5 2.5h5"/></symbol>
+        <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></symbol>
+        <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9L7 7M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></symbol>
+        <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 12H4M11 5l-7 7 7 7"/></symbol>
+        <symbol id="i-close" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></symbol>
+        <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21.5S5 15 5 9.5a7 7 0 0 1 14 0c0 5.5-7 12-7 12z"/><circle cx="12" cy="9.5" r="2.5"/></symbol>
+        <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></symbol>
+        <symbol id="i-note" viewBox="0 0 24 24"><path d="M5 3h14v12l-6 6H5zM19 15h-6v6M8.5 8h7M8.5 12h4"/></symbol>
+        <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20l1-4.5L16.5 4l3.5 3.5L8.5 19zM14 6.5l3.5 3.5"/></symbol>
+        <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+        <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+        <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 17.5c0-2-3-3.5-3-7.5a6 6 0 0 1 12 0c0 4-3 5.5-3 7.5zM10 21h4"/></symbol>
+        <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v8M7 6.2a8 8 0 1 0 10 0"/></symbol>
+        <symbol id="i-delete" viewBox="0 0 24 24"><path d="M9 5h12v14H9l-6-7zM12 9.5l5 5M17 9.5l-5 5"/></symbol>
+        <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M12 21V3M5 10l7-7 7 7"/></symbol>
+    </svg>
 
+    <main id="display">
+        <!-- The photo, and the colour that covers it behind cards -->
+        <div id="photos"></div>
+        <div id="backdrop"></div>
 
-        <!-- Main Carousel Container -->
-        <div class="carousel-container">
-            <div class="carousel-wrapper" id="carouselWrapper">
-                <!-- Card 1: Google Photos with Weather/Time Overlay -->
-                <div class="carousel-card active" id="photosCard">
-                    <div class="photos-container">
-                        <div class="photo-slideshow" id="photoSlideshow">
-                            <div class="loading-photos">
-                                <i class="fas fa-images"></i>
-                                <p>Loading photos...</p>
-                            </div>
-                        </div>
-                        
-                        <!-- Calendar Events Card (Upper Right) -->
-                        <div class="calendar-card" id="calendarCard">
-                            <div class="calendar-header">
-                                <i class="fas fa-calendar-alt"></i>
-                                <span>Upcoming Events</span>
-                            </div>
-                            <div class="calendar-content" id="calendarContent">
-                                <div class="loading">Loading events...</div>
-                            </div>
-                        </div>
-                        
-                        <!-- Weather and Time Overlay -->
-                        <div class="overlay-info">
-                            <div class="time-display" id="timeDisplay">
-                                <div class="time">12:00</div>
-                                <div class="date">January 1, 2024</div>
-                                <div class="weather-display" id="weatherDisplay">
-                                    <div class="weather-icon">
-                                        <i class="fas fa-sun"></i>
-                                    </div>
-                                    <div class="weather-info">
-                                        <div class="temperature">22°C</div>
-                                        <div class="condition">Sunny</div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
+        <!-- At rest: the photo and a clock. Tap for cards, swipe up or down for panels -->
+        <section id="ambient">
+            <button id="soon" data-command="agenda" hidden></button>
+            <footer>
+                <div class="status"></div>
+                <div class="now">
+                    <div class="time" data-clock></div>
+                    <div class="weather-now" id="weatherNow" hidden></div>
                 </div>
+                <div class="date" id="date"></div>
+                <div class="next-event" id="nextEvent" hidden></div>
+            </footer>
+            <div class="photo-credit" id="photoCredit"></div>
+            <button class="handle" data-command="quick" aria-label="Quick settings"></button>
+        </section>
 
-                <!-- Card 2: Daily Summary -->
-                <div class="carousel-card" id="summaryCard">
-                    <div class="summary-container">
-                        <div class="summary-header">
-                            <i class="fas fa-robot"></i>
-                            <span>Daily Summary</span>
-                            <div class="header-time-display"></div>
-                            <button class="refresh-btn" id="summaryRefreshBtn" title="Refresh Summary">
-                                <i class="fas fa-sync-alt"></i>
-                            </button>
-                            <button class="ha-back-btn" id="summaryBackBtn">
-                                <i class="fas fa-arrow-left"></i>
-                            </button>
-                            <button class="settings-btn" id="summarySettingsBtn">
-                                <i class="fas fa-cog"></i>
-                            </button>
-                        </div>
-                        <div class="summary-content" id="summaryContent">
-                            <div class="loading">Generating your daily summary...</div>
-                        </div>
-                    </div>
+        <section id="board" hidden>
+            <header>
+                <button class="viewing" data-command="ambient" aria-label="Back to photo"><svg class="icon"><use href="#i-back"/></svg></button>
+                <div class="viewing heading">
+                    <strong id="greeting"></strong>
+                    <small><span data-clock></span> <span class="status"></span></small>
                 </div>
-
-                <!-- Card 3: Home Assistant Integration -->
-                <div class="carousel-card" id="homeAssistantCard">
-                    <div class="ha-container">
-                        <div class="ha-header">
-                            <i class="fas fa-home"></i>
-                            <span>Home Assistant</span>
-                            <div class="header-time-display"></div>
-                            <button class="ha-back-btn" id="haBackBtn">
-                                <i class="fas fa-arrow-left"></i>
-                            </button>
-                            <button class="settings-btn" id="settingsBtn">
-                                <i class="fas fa-cog"></i>
-                            </button>
-                        </div>
-                        <div class="ha-content">
-                            <iframe 
-                                id="homeAssistantFrame"
-                                src="http://your-home-assistant-url:8123"
-                                frameborder="0"
-                                allowfullscreen>
-                            </iframe>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Card 4: Weather Forecast -->
-                <div class="carousel-card" id="forecastCard">
-                    <div class="forecast-container">
-                        <div class="forecast-header">
-                            <i class="fas fa-cloud-sun"></i>
-                            <span>5-Day Forecast</span>
-                            <div class="header-time-display"></div>
-                            <button class="ha-back-btn" id="forecastBackBtn">
-                                <i class="fas fa-arrow-left"></i>
-                            </button>
-                            <button class="settings-btn" id="forecastSettingsBtn">
-                                <i class="fas fa-cog"></i>
-                            </button>
-                        </div>
-                        <div class="forecast-content" id="forecastContent">
-                            <div class="loading">Loading forecast...</div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Card 5: Calendar Agenda -->
-                <div class="carousel-card" id="agendaCard">
-                    <div class="agenda-container">
-                        <div class="agenda-header">
-                            <i class="fas fa-calendar-day"></i>
-                            <span>Next Week</span>
-                            <div class="header-time-display"></div>
-                            <button class="ha-back-btn" id="agendaBackBtn">
-                                <i class="fas fa-arrow-left"></i>
-                            </button>
-                            <button class="settings-btn" id="agendaSettingsBtn">
-                                <i class="fas fa-cog"></i>
-                            </button>
-                        </div>
-                        <div class="agenda-content" id="agendaContent">
-                            <div class="loading">Loading agenda...</div>
-                        </div>
-                    </div>
-                </div>
+                <strong class="editor-only heading">Edit cards</strong>
+                <button class="viewing" data-command="edit" aria-label="Edit cards"><svg class="icon"><use href="#i-pencil"/></svg></button>
+                <button class="viewing" data-command="quick" aria-label="Quick settings"><svg class="icon"><use href="#i-gear"/></svg></button>
+                <button class="editor-only" data-command="add"><svg class="icon"><use href="#i-plus"/></svg> Add card</button>
+                <button class="editor-only primary" data-command="done">Done</button>
+            </header>
+            <!-- Filled from the card list; see cards.js -->
+            <div id="pages"><div id="grid" class="grid"></div></div>
+            <div class="dots"></div>
+            <div id="emptyBoard" hidden>
+                <p>No cards yet</p>
+                <button class="primary" data-command="add"><svg class="icon"><use href="#i-plus"/></svg> Add card</button>
             </div>
+        </section>
+    </main>
 
-
-        </div>
-
-        <!-- Touch Gesture Area -->
-        <div class="touch-area left" id="leftTouchArea"></div>
-        <div class="touch-area right" id="rightTouchArea"></div>
-    </div>
-
-    <!-- Settings Modal -->
-    <div class="settings-modal" id="settingsModal">
+    <!-- Swipe down: every Home Assistant button -->
+    <div class="modal top" id="homePanel" hidden>
         <div class="modal-content">
-            <div class="modal-header">
-                <h3>Settings</h3>
-                <button class="close-btn" id="closeSettings">
-                    <i class="fas fa-times"></i>
-                </button>
-            </div>
-            <div class="modal-body">
-                <div class="setting-group">
-                    <label for="photoQuery">Ambient Photo Query:</label>
-                    <input type="text" id="photoQuery" placeholder="nature landscape" value="nature landscape">
+            <header>
+                <h2>Home control</h2>
+                <button data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button>
+            </header>
+            <div class="modal-body" id="homeBody"></div>
+        </div>
+    </div>
+
+    <!-- Swipe up: quick settings -->
+    <div class="modal bottom" id="quickPanel" hidden>
+        <div class="modal-content quick">
+            <button data-command="night"><svg class="icon"><use href="#i-moon"/></svg><span>Night</span></button>
+            <button data-command="timer" id="quickTimer"><svg class="icon"><use href="#i-timer"/></svg><span>Timer</span></button>
+            <button data-command="home" id="quickHome"><svg class="icon"><use href="#i-home"/></svg><span>Home</span></button>
+            <button data-command="edit"><svg class="icon"><use href="#i-pencil"/></svg><span>Edit cards</span></button>
+            <button data-command="settings"><svg class="icon"><use href="#i-gear"/></svg><span>Settings</span></button>
+        </div>
+    </div>
+
+    <!-- Card picker, card editor and hourly forecast -->
+    <div class="modal" id="sheet" hidden>
+        <div class="modal-content">
+            <header>
+                <h2 id="sheetTitle"></h2>
+                <button data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button>
+            </header>
+            <div class="modal-body" id="sheetBody"></div>
+        </div>
+    </div>
+
+    <div class="modal" id="settingsModal" hidden>
+        <div class="modal-content">
+            <header>
+                <h2>Settings</h2>
+                <button data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button>
+            </header>
+            <form class="modal-body" id="settingsForm">
+                <label>Photo search <input name="photoQuery" placeholder="nature landscape"></label>
+                <label>Your name (for the summary) <input name="userName"></label>
+                <label>Latitude <input name="latitude" inputmode="decimal" pattern="-?[0-9]{1,2}([.][0-9]+)?" placeholder="From .env"></label>
+                <label>Longitude <input name="longitude" inputmode="decimal" pattern="-?[0-9]{1,3}([.][0-9]+)?" placeholder="From .env"></label>
+                <div class="row">
+                    <div><label>Night mode starts</label><input name="nightStart" type="hidden"><button type="button" data-time="nightStart"></button></div>
+                    <div><label>Night mode ends</label><input name="nightEnd" type="hidden"><button type="button" data-time="nightEnd"></button></div>
                 </div>
-                <div class="setting-group">
-                    <label for="haUrl">Home Assistant URL:</label>
-                    <input type="text" id="haUrl" placeholder="http://your-ha-url:8123">
+                <label>Return to the photo after (minutes, 0 for never) <input name="idleMinutes" inputmode="numeric" pattern="[0-9]{1,3}"></label>
+                <label class="check"><input name="summaryEnabled" type="checkbox"> Show the summary every hour</label>
+                <div class="row">
+                    <button type="button" data-command="reload">Reload page</button>
+                    <button class="primary" type="submit">Save</button>
                 </div>
-                <div class="setting-group">
-                    <label for="latitude">Latitude:</label>
-                    <input type="number" id="latitude" step="0.000001" placeholder="40.7128">
-                </div>
-                <div class="setting-group">
-                    <label for="longitude">Longitude:</label>
-                    <input type="number" id="longitude" step="0.000001" placeholder="-74.0060">
-                </div>
-                <div class="setting-group">
-                    <label for="summaryEnabled">Daily Summary:</label>
-                    <select id="summaryEnabled">
-                        <option value="true">Enabled</option>
-                        <option value="false">Disabled</option>
-                    </select>
-                </div>
-                <div class="setting-group">
-                    <label for="userName">Your Name (for Daily Summary):</label>
-                    <input type="text" id="userName" placeholder="Enter your name" value="">
-                </div>
-                <div class="setting-group">
-                    <label for="summaryTime">Summary Time:</label>
-                    <input type="time" id="summaryTime" value="08:00">
-                </div>
-                <div class="setting-group">
-                    <label>System Actions:</label>
-                    <div class="action-buttons">
-                        <button class="refresh-btn" id="refreshPage" title="Refresh Page">
-                            <i class="fas fa-sync-alt"></i> Refresh Page
-                        </button>
-                    </div>
-                </div>
-                <button class="save-btn" id="saveSettings">Save Settings</button>
+            </form>
+        </div>
+    </div>
+
+    <div class="modal" id="wheelsPanel" hidden>
+        <div class="modal-content">
+            <header>
+                <h2 id="wheelsTitle"></h2>
+                <button data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button>
+            </header>
+            <div id="wheels"></div>
+            <div class="row">
+                <button id="wheelsReset"></button>
+                <button class="primary" id="wheelsSet">Set</button>
             </div>
         </div>
     </div>
 
-    <!-- Hourly Forecast Overlay -->
-    <div class="hourly-forecast-overlay" id="hourlyForecastOverlay">
-        <div class="overlay-content">
-            <div class="overlay-header">
-                <h3 id="hourlyForecastTitle">Hourly Forecast</h3>
-                <button class="close-btn" id="closeHourlyForecast">
-                    <i class="fas fa-times"></i>
-                </button>
-            </div>
-            <div class="overlay-body">
-                <div class="hourly-forecast-grid" id="hourlyForecastGrid">
-                    <!-- Hourly forecast items will be populated here -->
-                </div>
-            </div>
+    <div id="keyboard" hidden></div>
+
+    <div id="toast" hidden><span id="toastText"></span><button id="toastUndo">Undo</button></div>
+
+    <div id="night" hidden>
+        <div id="nightClock">
+            <div class="night-time" data-clock></div>
+            <div class="night-note" id="nightNote"></div>
         </div>
     </div>
 
-    <script src="app.js"></script>
+    <!-- Timer alarm -->
+    <div id="flash" hidden>
+        <strong id="flashText"></strong>
+        <span>Tap to stop</span>
+    </div>
+
+    <script type="module" src="app.js"></script>
 </body>
 </html>

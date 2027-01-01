@@ -1,13 +1,16 @@
 [Unit]
 Description=Smart Display Service
-After=network.target
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=simple
 User=pi
 WorkingDirectory=/home/pi/SmartDisplayPi
-ExecStart=/usr/bin/node server.js
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node --max-old-space-size=96 /home/pi/SmartDisplayPi/server.js
 Restart=always
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target

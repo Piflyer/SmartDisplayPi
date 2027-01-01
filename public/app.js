@@ -1,1263 +1,851 @@
+import { CARD_TYPES } from './cards.js';
+import { Keyboard } from './keyboard.js';
+import { skyAt } from './sky.js';
+import { Timer } from './timer.js';
+import {
+    $, escapeHtml, formatDate, formatTime, icon, round, upcoming, weatherIcon,
+} from './util.js';
+import { bindWheels, openWheels, TIME_COLUMNS, timeToWheels, wheelsToTime } from './wheels.js';
+
+const PHOTO_MS = 2 * 60 * 1000;
+const SETTINGS = { photoQuery: '', userName: '', latitude: '', longitude: '', nightStart: '', nightEnd: '', idleMinutes: '5', summaryEnabled: true };
+const SOON_MS = 60 * 60 * 1000;
+const MOVE_MS = 350;
+const EASING = 'cubic-bezier(0.2, 0, 0, 1)'; // quick start, soft landing
+const SIZES = { small: [1, 1], wide: [2, 1], large: [2, 2], full: [4, 2] }; // columns, rows
+const SIZE_NAMES = { small: 'Small', wide: 'Wide', large: 'Large', full: 'Full page' };
+
+// Fills pages of columns x rows in list order. A card goes in the first gap on
+// the current page, or starts a new page.
+function paginate(cards, columns, rows) {
+    const pages = [];
+    let taken;
+    for (const card of cards) {
+        const width = Math.min(SIZES[card.size][0], columns);
+        const height = card.size === 'full' ? rows : SIZES[card.size][1];
+        const find = () => {
+            for (let y = 0; y + height <= rows; y++) {
+                for (let x = 0; x + width <= columns; x++) {
+                    let free = true;
+                    for (let i = 0; i < width * height; i++) free &&= !taken.has(`${x + (i % width)},${y + Math.floor(i / width)}`);
+                    if (free) return { x, y };
+                }
+            }
+            return null;
+        };
+        let spot = pages.length ? find() : null;
+        if (!spot) {
+            pages.push([]);
+            taken = new Set();
+            spot = { x: 0, y: 0 };
+        }
+        for (let i = 0; i < width * height; i++) taken.add(`${spot.x + (i % width)},${spot.y + Math.floor(i / width)}`);
+        pages.at(-1).push({ card, ...spot, width, height });
+    }
+    return pages.length ? pages : [[]];
+}
+
 class SmartDisplay {
     constructor() {
-        this.currentCard = 0;
-        this.photos = [];
-        this.currentPhotoIndex = 0;
-        this.photoInterval = null;
-        this.settings = this.loadSettings();
-        this.summaryShown = false;
-        this.lastSummaryDate = new Date().toDateString();
-        
-        // Cache DOM elements for better performance
-        this.domCache = {};
-        this.cacheDOMElements();
-        
-        // Performance optimization flags
-        this.isLowPowerMode = this.detectLowPowerMode();
-        this.lastUpdateTime = 0;
-        this.lastTimeBarUpdate = 0;
-        this.updateThrottle = 1000; // 1 second throttle for updates
-        
-        // Navigation control flags
-        this.carouselNavigationDisabled = false;
-        this.swipeEventsDisabled = false;
-        
-        this.init();
+        this.settings = { ...SETTINGS, ...JSON.parse(localStorage.getItem('smartDisplaySettings') || '{}') };
+        this.data = { config: {}, ok: {} };
+        this.cards = [];
+        this.pages = [[]];
+        this.page = 0; // 0 is the photo screen, 1 and up are card pages
+        this.editing = false;
+        this.online = false;
+        this.photoAt = 0;
+        this.night = false;
+        this.nightOverride = null;
+        this.lastHour = new Date().getHours();
+        this.touchedAt = Date.now();
+
+        this.timer = new Timer((state) => this.onTimer(state), (text, seconds) => this.flash(text, seconds));
+        this.keyboard = new Keyboard();
+        bindWheels();
+        this.bindEvents();
+        this.connect();
+        this.everyMinute();
     }
 
-    cacheDOMElements() {
-        // Cache frequently accessed DOM elements
-        this.domCache = {
-            carouselWrapper: document.getElementById('carouselWrapper'),
-            calendarCard: document.getElementById('calendarCard'),
-            calendarContent: document.getElementById('calendarContent'),
-            leftTouchArea: document.getElementById('leftTouchArea'),
-            rightTouchArea: document.getElementById('rightTouchArea'),
-            photoSlideshow: document.getElementById('photoSlideshow'),
-            timeDisplay: document.querySelector('.time'),
-            dateDisplay: document.querySelector('.date'),
-            weatherDisplay: document.getElementById('weatherDisplay'),
-            temperature: document.querySelector('.temperature'),
-            condition: document.querySelector('.condition'),
-            weatherIcon: document.querySelector('.weather-icon i'),
-            forecastContent: document.getElementById('forecastContent'),
-            agendaContent: document.getElementById('agendaContent'),
-            summaryContent: document.getElementById('summaryContent'),
-            homeAssistantFrame: document.getElementById('homeAssistantFrame'),
-            settingsModal: document.getElementById('settingsModal')
+    // ---- Data: one EventSource instead of a polling loop per card ----
+
+    locationQuery() {
+        const { latitude, longitude } = this.settings;
+        return latitude && longitude ? `lat=${latitude}&lon=${longitude}` : '';
+    }
+
+    connect() {
+        clearTimeout(this.reconnect);
+        this.source?.close();
+        const source = this.source = new EventSource(`/api/events?${this.locationQuery()}`);
+        source.onopen = () => this.setOnline(true);
+        source.onmessage = (event) => {
+            this.data = JSON.parse(event.data);
+            // While our own edit is being saved, the server still has the old list.
+            if (!this.saving && JSON.stringify(this.data.cards) !== JSON.stringify(this.cards)) this.setCards(this.data.cards);
+            this.checkNight();
+            this.setOnline(true);
+            this.render();
+        };
+        source.onerror = () => {
+            this.setOnline(false);
+            // The browser retries dropped streams itself, but gives up on an HTTP error.
+            if (source.readyState === EventSource.CLOSED) this.reconnect = setTimeout(() => this.connect(), 10000);
         };
     }
 
-    detectLowPowerMode() {
-        // Detect if running on low-power device (Raspberry Pi)
-        return navigator.hardwareConcurrency <= 4 || 
-               navigator.deviceMemory <= 4 ||
-               /arm|aarch64/i.test(navigator.platform);
+    setOnline(online) {
+        this.online = online;
+        const stale = Object.keys(this.data.ok).filter((name) => !this.data.ok[name]);
+        const status = !online ? 'Offline, reconnecting' : stale.length ? `Not updating: ${stale.join(', ')}` : '';
+        for (const element of document.querySelectorAll('.status')) element.textContent = status;
     }
 
-    init() {
-        this.setupEventListeners();
-        this.updateTime();
-        this.loadCalendarEvents();
-        this.loadWeather();
-        this.loadPhotos();
-        
-        // Optimize intervals based on power mode
-        const intervals = this.isLowPowerMode ? {
-            time: 2000,           // 2 seconds instead of 1
-            weather: 45 * 60 * 1000,  // 45 minutes instead of 30
-            calendar: 2 * 60 * 1000,  // 2 minutes instead of 1
-            photos: 3 * 60 * 1000,    // 3 minutes instead of 1.5
-            forecast: 20 * 60 * 1000, // 20 minutes instead of 15
-            agenda: 20 * 60 * 1000,   // 20 minutes instead of 15
-            summary: 30 * 1000        // 30 seconds instead of 10
-        } : {
-            time: 1000,
-            weather: 30 * 60 * 1000,
-            calendar: 60 * 1000,
-            photos: 90 * 1000,
-            forecast: 15 * 60 * 1000,
-            agenda: 15 * 60 * 1000,
-            summary: 60 * 1000 // Check every minute instead of every 10 seconds
-        };
-        
-        // Update time with throttling
-        setInterval(() => this.updateTime(), intervals.time);
-        
-        // Update weather less frequently
-        setInterval(() => this.loadWeather(), intervals.weather);
-        
-        // Update calendar less frequently
-        setInterval(() => this.loadCalendarEvents(), intervals.calendar);
-        
-        // Refresh photos less frequently
-        setInterval(() => this.loadPhotos(), intervals.photos);
-        
-        // Load forecast and agenda initially
-        this.loadForecast();
-        this.loadAgenda();
-        
-        // Refresh forecast and agenda less frequently
-        setInterval(() => this.loadForecast(), intervals.forecast);
-        setInterval(() => this.loadAgenda(), intervals.agenda);
-        
-        // Check for hourly summary less frequently
-        this.checkHourlySummary();
-        setInterval(() => this.checkHourlySummary(), intervals.summary);
-        
-        // Update time bars less frequently
-        this.updateAllTimeBars();
-        setInterval(() => this.updateAllTimeBars(), intervals.time);
-        
-        // Debounced resize handler
-        let resizeTimeout;
-        window.addEventListener('resize', () => {
-            clearTimeout(resizeTimeout);
-            resizeTimeout = setTimeout(() => {
-                if (this.domCache.calendarContent.children.length > 0) {
-                    this.adjustCalendarCardHeight(this.domCache.calendarContent.children.length);
-                }
-            }, 250);
-        });
-    }
+    // ---- Clock, night mode, photo and hourly summary share one timer ----
 
-    setupEventListeners() {
-        // Touch areas for swipe gestures
-        this.domCache.leftTouchArea.addEventListener('click', () => this.previousCard());
-        this.domCache.rightTouchArea.addEventListener('click', () => this.nextCard());
-
-        // Touch/swipe gestures with throttling
-        let startX = 0;
-        let endX = 0;
-        let lastSwipeTime = 0;
-        const swipeThrottle = 300; // Prevent rapid swipes
-
-        document.addEventListener('touchstart', (e) => {
-            startX = e.touches[0].clientX;
-        });
-
-        document.addEventListener('touchend', (e) => {
-            endX = e.changedTouches[0].clientX;
-            const now = Date.now();
-            if (now - lastSwipeTime > swipeThrottle) {
-                this.handleSwipe(startX, endX);
-                lastSwipeTime = now;
-            }
-        });
-
-        // Mouse drag for desktop with throttling
-        let isDragging = false;
-        let startPos = 0;
-        let lastMouseSwipeTime = 0;
-
-        document.addEventListener('mousedown', (e) => {
-            isDragging = true;
-            startPos = e.clientX;
-        });
-
-        document.addEventListener('mouseup', (e) => {
-            if (isDragging) {
-                const endPos = e.clientX;
-                const now = Date.now();
-                if (now - lastMouseSwipeTime > swipeThrottle) {
-                    this.handleSwipe(startPos, endPos);
-                    lastMouseSwipeTime = now;
-                }
-                isDragging = false;
-            }
-        });
-
-        // Settings with event delegation
-        document.addEventListener('click', (e) => {
-            if (e.target.closest('.settings-btn')) {
-                e.preventDefault();
-                e.stopPropagation();
-                this.openSettings();
-            }
-        });
-
-        document.getElementById('closeSettings').addEventListener('click', () => this.closeSettings());
-        document.getElementById('saveSettings').addEventListener('click', () => this.saveSettings());
-        document.getElementById('refreshPage').addEventListener('click', () => this.refreshPage());
-        document.getElementById('summaryRefreshBtn').addEventListener('click', () => this.refreshSummary());
-        
-        // Hourly forecast overlay
-        document.getElementById('closeHourlyForecast').addEventListener('click', () => this.closeHourlyForecast());
-        
-        // Close overlay when clicking outside
-        document.getElementById('hourlyForecastOverlay').addEventListener('click', (e) => {
-            if (e.target.id === 'hourlyForecastOverlay') {
-                this.closeHourlyForecast();
-            }
-        });
-        
-        // Prevent scroll events from propagating to background on Raspberry Pi
-        document.getElementById('hourlyForecastOverlay').addEventListener('wheel', (e) => {
-            e.stopPropagation();
-        }, { passive: false });
-        
-        document.getElementById('hourlyForecastOverlay').addEventListener('touchmove', (e) => {
-            e.stopPropagation();
-        }, { passive: false });
-        
-        // Close settings when clicking outside
-        document.getElementById('settingsModal').addEventListener('click', (e) => {
-            if (e.target.id === 'settingsModal') {
-                this.closeSettings();
-            }
-        });
-        
-        // Prevent scroll events from propagating to background on Raspberry Pi
-        document.getElementById('settingsModal').addEventListener('wheel', (e) => {
-            e.stopPropagation();
-        }, { passive: false });
-        
-        document.getElementById('settingsModal').addEventListener('touchmove', (e) => {
-            e.stopPropagation();
-        }, { passive: false });
-
-        // Back buttons with event delegation
-        document.addEventListener('click', (e) => {
-            if (e.target.closest('.ha-back-btn')) {
-                this.goToCard(0);
-            }
-        });
-
-        // Keyboard navigation
-        document.addEventListener('keydown', (e) => {
-            if (this.carouselNavigationDisabled) return;
-            
-            switch(e.key) {
-                case 'ArrowLeft':
-                    this.previousCard();
-                    break;
-                case 'ArrowRight':
-                    this.nextCard();
-                    break;
-                case 'Escape':
-                    this.closeSettings();
-                    this.closeHourlyForecast();
-                    break;
-            }
-        });
-    }
-
-    handleSwipe(startX, endX) {
-        if (this.swipeEventsDisabled) return;
-        
-        const threshold = 50;
-        const diff = startX - endX;
-
-        if (Math.abs(diff) > threshold) {
-            if (diff > 0) {
-                this.nextCard();
-            } else {
-                this.previousCard();
-            }
-        }
-    }
-
-    goToCard(index) {
-        if (index === this.currentCard) return;
-
-        const wrapper = this.domCache.carouselWrapper;
-
-        // Remove all slide classes
-        wrapper.classList.remove('slide-left', 'slide-left-2', 'slide-left-3', 'slide-left-4');
-
-        // Add appropriate slide class
-        if (index === 1) {
-            wrapper.classList.add('slide-left');
-        } else if (index === 2) {
-            wrapper.classList.add('slide-left-2');
-        } else if (index === 3) {
-            wrapper.classList.add('slide-left-3');
-        } else if (index === 4) {
-            wrapper.classList.add('slide-left-4');
-        }
-
-        this.currentCard = index;
-
-        // Handle card-specific behavior
-        if (index === 0) {
-            // Photos card
-            this.domCache.calendarCard.style.display = 'block';
-            this.domCache.leftTouchArea.style.pointerEvents = 'auto';
-            this.domCache.rightTouchArea.style.pointerEvents = 'auto';
-        } else if (index === 1) {
-            // Hourly Summary card
-            this.domCache.calendarCard.style.display = 'none';
-            this.domCache.leftTouchArea.style.pointerEvents = 'none';
-            this.domCache.rightTouchArea.style.pointerEvents = 'none';
-            this.loadSummary();
-        } else if (index === 2) {
-            // Home Assistant card
-            this.domCache.calendarCard.style.display = 'none';
-            this.domCache.leftTouchArea.style.pointerEvents = 'none';
-            this.domCache.rightTouchArea.style.pointerEvents = 'none';
-        } else if (index === 3) {
-            // Weather Forecast card
-            this.domCache.calendarCard.style.display = 'none';
-            this.domCache.leftTouchArea.style.pointerEvents = 'none';
-            this.domCache.rightTouchArea.style.pointerEvents = 'none';
-            this.loadForecast();
-        } else if (index === 4) {
-            // Calendar Agenda card
-            this.domCache.calendarCard.style.display = 'none';
-            this.domCache.leftTouchArea.style.pointerEvents = 'none';
-            this.domCache.rightTouchArea.style.pointerEvents = 'none';
-            this.loadAgenda();
-        }
-    }
-
-    nextCard() {
-        const nextIndex = (this.currentCard + 1) % 5;
-        this.goToCard(nextIndex);
-    }
-
-    previousCard() {
-        const prevIndex = this.currentCard === 0 ? 4 : this.currentCard - 1;
-        this.goToCard(prevIndex);
-    }
-
-    updateTime() {
-        const now = Date.now();
-        if (now - this.lastUpdateTime < this.updateThrottle) return;
-        this.lastUpdateTime = now;
-
-        const timeElement = this.domCache.timeDisplay;
-        const dateElement = this.domCache.dateDisplay;
-
-        const currentTime = new Date();
-        timeElement.textContent = currentTime.toLocaleTimeString('en-US', {
-            hour: '2-digit',
-            minute: '2-digit',
-            hour12: true
-        });
-
-        dateElement.textContent = currentTime.toLocaleDateString('en-US', {
-            weekday: 'long',
-            year: 'numeric',
-            month: 'long',
-            day: 'numeric'
-        });
-    }
-
-    updateAllTimeBars() {
-        const now = Date.now();
-        if (now - this.lastTimeBarUpdate < this.updateThrottle) return;
-        this.lastTimeBarUpdate = now;
-
-        const timeString = new Date().toLocaleTimeString('en-US', {
-            hour: '2-digit',
-            minute: '2-digit',
-            hour12: true
-        });
-        
-        // Update all time displays in headers
-        const headerTimeDisplays = document.querySelectorAll('.header-time-display');
-        headerTimeDisplays.forEach(timeDisplay => {
-            timeDisplay.textContent = timeString;
-        });
-    }
-
-    async loadWeather() {
-        try {
-            if (!this.settings.latitude || !this.settings.longitude) {
-                console.log('Weather coordinates not configured');
-                return;
-            }
-
-            const response = await fetch(`/api/weather?lat=${this.settings.latitude}&lon=${this.settings.longitude}`);
-            const weatherData = await response.json();
-
-            if (weatherData.error) {
-                console.error('Weather API error:', weatherData.error);
-                return;
-            }
-
-            this.updateWeatherDisplay(weatherData);
-        } catch (error) {
-            console.error('Error loading weather:', error);
-        }
-    }
-
-    updateWeatherDisplay(weatherData) {
-        const tempElement = this.domCache.temperature;
-        const conditionElement = this.domCache.condition;
-        const iconElement = this.domCache.weatherIcon;
-
-        tempElement.textContent = `${Math.round(weatherData.current.temperature_2m)}°F`;
-        conditionElement.textContent = this.getWeatherDescription(weatherData.current.weather_code);
-
-        // Update weather icon based on condition
-        const iconClass = this.getWeatherIcon(weatherData.current.weather_code);
-        iconElement.className = `fas ${iconClass}`;
-
-        // Add additional weather details if available
-        if (weatherData.current.relative_humidity_2m) {
-            const humidity = Math.round(weatherData.current.relative_humidity_2m);
-            conditionElement.textContent += ` • ${humidity}% humidity`;
-        }
-        
-        if (weatherData.current.wind_speed_10m) {
-            const windSpeed = Math.round(weatherData.current.wind_speed_10m);
-            const windDirection = this.getWindDirection(weatherData.current.wind_direction_10m);
-            const windArrow = this.getWindArrow(weatherData.current.wind_direction_10m);
-            conditionElement.innerHTML += ` • ${windArrow} ${windSpeed} mph ${windDirection}`;
-        }
-        
-        if (weatherData.current.wind_gusts_10m) {
-            const windGust = Math.round(weatherData.current.wind_gusts_10m);
-            conditionElement.textContent += ` • gusts to ${windGust} mph`;
-        }
-    }
-
-    getWeatherIcon(code) {
-        // Simplified weather icon mapping
-        if (code === 0) return 'fa-sun weather-sunny';
-        if (code >= 1 && code <= 3) return 'fa-cloud weather-cloudy';
-        if (code >= 45 && code <= 48) return 'fa-cloud weather-foggy';
-        if (code >= 51 && code <= 67) return 'fa-cloud-rain weather-rain';
-        if (code >= 71 && code <= 77) return 'fa-snowflake weather-snow';
-        if (code >= 80 && code <= 82) return 'fa-cloud-rain weather-rain';
-        if (code >= 85 && code <= 86) return 'fa-snowflake weather-snow';
-        if (code >= 95 && code <= 99) return 'fa-bolt weather-storm';
-        return 'fa-cloud weather-cloudy';
-    }
-
-    getWeatherDescription(code) {
-        const descriptions = {
-            0: 'Clear sky',
-            1: 'Partly cloudy',
-            2: 'Partly cloudy',
-            3: 'Overcast',
-            45: 'Foggy',
-            48: 'Depositing rime fog',
-            51: 'Light drizzle',
-            53: 'Moderate drizzle',
-            55: 'Dense drizzle',
-            56: 'Light freezing drizzle',
-            57: 'Dense freezing drizzle',
-            61: 'Slight rain',
-            63: 'Moderate rain',
-            65: 'Heavy rain',
-            66: 'Light freezing rain',
-            67: 'Heavy freezing rain',
-            71: 'Slight snow',
-            73: 'Moderate snow',
-            75: 'Heavy snow',
-            77: 'Snow grains',
-            80: 'Slight rain showers',
-            81: 'Moderate rain showers',
-            82: 'Violent rain showers',
-            85: 'Slight snow showers',
-            86: 'Heavy snow showers',
-            95: 'Thunderstorm',
-            96: 'Thunderstorm with slight hail',
-            99: 'Thunderstorm with heavy hail'
-        };
-        return descriptions[code] || 'Unknown';
-    }
-
-    getWindDirection(degrees) {
-        const directions = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
-        const index = Math.round(degrees / 22.5) % 16;
-        return directions[index];
-    }
-
-    getWindArrow(degrees) {
-        return `<span class="wind-direction" style="transform: rotate(${degrees}deg);">→</span>`;
-    }
-
-    async loadCalendarEvents() {
-        try {
-            const response = await fetch('/api/calendar/events');
-            const events = await response.json();
-
-            this.updateCalendarDisplay(events);
-        } catch (error) {
-            console.error('Error loading calendar events:', error);
-            this.updateCalendarDisplay([]);
-        }
-    }
-
-    updateCalendarDisplay(events) {
-        const calendarContent = this.domCache.calendarContent;
-        const calendarCard = this.domCache.calendarCard;
-
-        if (events.length === 0) {
-            calendarContent.innerHTML = '<div class="loading">No upcoming events</div>';
-            calendarCard.classList.add('collapsed');
-            return;
-        }
-
-        calendarCard.classList.remove('collapsed');
-
-        // Filter events: show all-day events for today (persistent), timed events for next 24 hours
+    everyMinute() {
         const now = new Date();
-        
-        const upcomingEvents = events.filter(event => {
-            const endTime = new Date(event.end.dateTime || event.end.date);
-            const startTime = new Date(event.start.dateTime || event.start.date);
-            
-            // For all-day events, show if they're today or tomorrow
-            if (!event.start.dateTime) {
-                const [year, month, day] = event.start.date.split('-').map(Number);
-                const eventDate = new Date(year, month - 1, day);
-                const today = new Date();
-                const tomorrow = new Date(today);
-                tomorrow.setDate(tomorrow.getDate() + 1);
-                
-                const eventDateString = eventDate.toDateString();
-                const todayString = today.toDateString();
-                const tomorrowString = tomorrow.toDateString();
-                
-                return eventDateString === todayString || eventDateString === tomorrowString;
-            }
-            
-            // For timed events, show if they start within the next 24 hours and haven't ended yet
-            const next24Hours = new Date(now.getTime() + (24 * 60 * 60 * 1000));
-            return startTime <= next24Hours && endTime > now;
-        });
-        
-        if (upcomingEvents.length === 0) {
-            calendarContent.innerHTML = '<div class="loading">No upcoming events</div>';
-            calendarCard.classList.add('collapsed');
-            return;
+        for (const clock of document.querySelectorAll('[data-clock]')) clock.textContent = formatTime(now);
+        $('date').textContent = formatDate(now, { weekday: 'long', month: 'long', day: 'numeric' });
+
+        this.checkNight();
+        if (this.night) this.moveNightClock();
+        else {
+            this.checkIdle();
+            this.checkHourlySummary(now);
+            this.render(); // keeps "15m left" current
+            this.rotatePhoto();
         }
-        
-        const sortedEvents = upcomingEvents.sort((a, b) => {
-            const aStart = new Date(a.start.dateTime || a.start.date);
-            const aEnd = new Date(a.end.dateTime || a.end.date);
-            const bStart = new Date(b.start.dateTime || b.start.date);
-            const bEnd = new Date(b.end.dateTime || b.end.date);
-            
-            const aIsCurrent = now >= aStart && now <= aEnd;
-            const bIsCurrent = now >= bStart && now <= bEnd;
-            const aIsAllDay = !a.start.dateTime;
-            const bIsAllDay = !b.start.dateTime;
-            
-            // All-day events first
-            if (aIsAllDay && !bIsAllDay) return -1;
-            if (!aIsAllDay && bIsAllDay) return 1;
-            
-            // Then current events
-            if (aIsCurrent && !bIsCurrent) return -1;
-            if (!aIsCurrent && bIsCurrent) return 1;
-            
-            // Finally by start time
-            return aStart - bStart;
-        });
-
-        const eventsHtml = sortedEvents.slice(0, 5).map(event => {
-            const startTime = new Date(event.start.dateTime || event.start.date);
-            const endTime = new Date(event.end.dateTime || event.end.date);
-            const isAllDay = !event.start.dateTime;
-            
-            let timeString;
-            let eventClass = 'event-item';
-            let statusText = '';
-            
-            if (isAllDay) {
-                timeString = 'All day';
-                eventClass += ' all-day-event';
-                
-                const today = new Date();
-                const [year, month, day] = event.start.date.split('-').map(Number);
-                const eventDate = new Date(year, month - 1, day);
-                const tomorrow = new Date(today);
-                tomorrow.setDate(tomorrow.getDate() + 1);
-                
-                const eventDateString = eventDate.toDateString();
-                const todayString = today.toDateString();
-                const tomorrowString = tomorrow.toDateString();
-                
-                if (eventDateString === todayString) {
-                    eventClass += ' current-event';
-                    statusText = '<div class="event-status">Today</div>';
-                } else if (eventDateString === tomorrowString) {
-                    statusText = '<div class="event-status tomorrow-status">Tomorrow</div>';
-                }
-            } else {
-                const duration = Math.round((endTime - startTime) / (1000 * 60));
-                const durationText = duration < 60 ? `${duration}m` : `${Math.round(duration / 60)}h ${duration % 60}m`;
-                
-                timeString = startTime.toLocaleTimeString('en-US', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    hour12: true
-                });
-                
-                if (now >= startTime && now <= endTime) {
-                    eventClass += ' current-event';
-                    const remainingTime = Math.round((endTime - now) / (1000 * 60));
-                    const remainingText = remainingTime < 60 ? `${remainingTime}m left` : `${Math.round(remainingTime / 60)}h ${remainingTime % 60}m left`;
-                    statusText = `<div class="event-status">${remainingText}</div>`;
-                }
-                
-                timeString += ` (${durationText})`;
-            }
-
-            let locationHtml = '';
-            if (event.location) {
-                locationHtml = `<div class="event-location">📍 ${event.location}</div>`;
-            }
-
-            return `
-                <div class="${eventClass}">
-                    <div class="event-time">${timeString}</div>
-                    <div class="event-title">${event.summary}</div>
-                    ${statusText}
-                    ${locationHtml}
-                </div>
-            `;
-        }).join('');
-
-        calendarContent.innerHTML = eventsHtml;
-        this.adjustCalendarCardHeight(sortedEvents.length);
+        setTimeout(() => this.everyMinute(), 60000 - (Date.now() % 60000) + 20);
     }
 
-    adjustCalendarCardHeight(eventCount) {
-        const calendarCard = this.domCache.calendarCard;
-        const calendarContent = this.domCache.calendarContent;
-        
-        if (eventCount === 0) {
-            calendarCard.classList.add('collapsed');
-            return;
-        }
-        
-        calendarCard.classList.remove('collapsed');
-        
-        // Simplified height calculation
-        calendarContent.style.maxHeight = 'none';
-        calendarContent.style.overflowY = 'visible';
-        calendarCard.style.height = 'auto';
-        
-        const actualContentHeight = calendarContent.scrollHeight;
-        const headerHeight = 60;
-        const padding = 32;
-        const actualCardHeight = headerHeight + actualContentHeight + padding;
-        
-        const viewportHeight = window.innerHeight;
-        const maxAllowedHeight = viewportHeight * 0.7;
-        
-        if (actualCardHeight > maxAllowedHeight) {
-            calendarCard.style.height = `${maxAllowedHeight}px`;
-            calendarContent.style.maxHeight = `${maxAllowedHeight - headerHeight - padding}px`;
-            calendarContent.style.overflowY = 'auto';
+    // Left alone, the display goes back to being a photo frame.
+    checkIdle() {
+        const minutes = Number(this.settings.idleMinutes);
+        const idle = minutes > 0 && Date.now() - this.touchedAt >= minutes * 60000;
+        if (!idle || this.page === 0 || this.timer.running || this.timer.state.done) return;
+        this.closeModals();
+        this.setEditing(false);
+        this.goTo(0);
+    }
+
+    checkHourlySummary(now) {
+        const hour = now.getHours();
+        if (hour === this.lastHour) return;
+        this.lastHour = hour;
+        const busy = this.editing || this.timer.running || document.querySelector('.modal:not([hidden])');
+        if (this.settings.summaryEnabled && this.data.config.summary && !busy) this.goToType('summary');
+    }
+
+    isNightTime() {
+        const start = this.settings.nightStart || this.data.config.nightStart;
+        const end = this.settings.nightEnd || this.data.config.nightEnd;
+        if (!start || !end || start === end) return false;
+        const now = new Date().toTimeString().slice(0, 5);
+        return start < end ? now >= start && now < end : now >= start || now < end;
+    }
+
+    // A tap overrides the schedule until the schedule next changes.
+    checkNight() {
+        const scheduled = this.isNightTime();
+        if (scheduled !== this.scheduled) this.nightOverride = null;
+        this.scheduled = scheduled;
+        this.setNight(this.nightOverride ?? scheduled);
+    }
+
+    setNight(on) {
+        if (on === this.night) return;
+        this.night = on;
+        $('night').hidden = !on;
+        $('display').hidden = on;
+        if (on) {
+            this.closeModals();
+            this.setEditing(false);
+            this.clearPhoto();
+            this.moveNightClock();
         } else {
-            calendarCard.style.height = 'auto';
-            calendarContent.style.maxHeight = 'none';
-            calendarContent.style.overflowY = 'visible';
+            this.lastHour = new Date().getHours();
+            this.goTo(0);
+            this.finishMove();
+            this.rotatePhoto();
         }
     }
 
-    async loadPhotos() {
-        try {
-            const query = this.settings.photoQuery || 'nature landscape';
-            const response = await fetch(`/api/photos/${encodeURIComponent(query)}`);
-            const data = await response.json();
+    // Drifts a little every minute so no pixel stays lit all night.
+    moveNightClock() {
+        const shift = () => Math.round(Math.random() * 60 - 30);
+        $('nightClock').style.transform = `translate(${shift()}px, ${shift()}px)`;
+    }
 
-            if (data.error) {
-                console.error('Photos API error:', data.error);
-                return;
-            }
+    // ---- Pages ----
 
-            const newPhotos = data.mediaItems || [];
-            
-            // Only restart slideshow if photos actually changed
-            if (JSON.stringify(this.photos) !== JSON.stringify(newPhotos)) {
-                this.photos = newPhotos;
-                this.currentPhotoIndex = 0;
-                this.startPhotoSlideshow();
-                console.log('Photos refreshed:', this.photos.length, 'images loaded');
-            }
-        } catch (error) {
-            console.error('Error loading photos:', error);
+    setCards(cards) {
+        this.cards = cards;
+        const portrait = innerHeight > innerWidth;
+        this.pages = paginate(cards, portrait ? 2 : 4, portrait ? 4 : 2);
+        this.page = Math.min(this.page, this.pages.length);
+        // Nothing could stop a timer whose card is gone.
+        if (this.timer.running && !cards.some((c) => c.type === 'timer')) this.timer.reset();
+        this.render();
+    }
+
+    goTo(page, direction = Math.sign(page - this.page)) {
+        this.touchedAt = Date.now();
+        this.haError = '';
+        if (page === this.page) return this.render();
+        this.startMove(page, direction);
+        this.settleMove(true);
+    }
+
+    neighbour(direction) {
+        const first = this.editing ? 1 : 0;
+        const count = this.pages.length + 1 - first;
+        return first + ((this.page - first + direction + count) % count);
+    }
+
+    step(direction) {
+        this.goTo(this.neighbour(direction), direction);
+    }
+
+    // A move puts the next page beside this one. dragMove() then follows a finger
+    // and settleMove() glides to the end, or back if the finger let go early.
+    startMove(to, direction) {
+        this.finishMove();
+        const from = this.page;
+        let ghost = null;
+        if (from && to) {
+            // Between card pages the old cards leave in a layer of their own.
+            ghost = document.createElement('div');
+            ghost.className = 'grid ghost';
+            const scrolled = [...$('grid').querySelectorAll('.card-body')].map((body) => [body, body.scrollTop]);
+            ghost.append(...$('grid').childNodes);
+            $('pages').append(ghost);
+            for (const [body, top] of scrolled) body.scrollTop = top;
+            this.layout = null;
         }
-    }
-
-    startPhotoSlideshow() {
-        if (this.photos.length === 0) return;
-
-        const slideshowContainer = this.domCache.photoSlideshow;
-        slideshowContainer.innerHTML = '';
-
-        // Create photo slides with optimized loading
-        this.photos.forEach((photo, index) => {
-            const slide = document.createElement('div');
-            slide.className = `photo-slide ${index === 0 ? 'active' : ''}`;
-            
-            // Use lower resolution for better performance
-            const imageUrl = photo.baseUrl + '=w1280-h720';
-            slide.style.backgroundImage = `url(${imageUrl})`;
-            
-            // Add photographer attribution
-            if (photo.photographer && photo.photographerUrl) {
-                const attribution = document.createElement('div');
-                attribution.className = 'photo-attribution';
-                attribution.innerHTML = `
-                    <a href="${photo.photographerUrl}" target="_blank" rel="noopener noreferrer">
-                        Photo by ${photo.photographer}
-                    </a>
-                `;
-                slide.appendChild(attribution);
-            }
-            
-            slideshowContainer.appendChild(slide);
-        });
-
-        // Start slideshow with longer interval for better performance
-        const slideInterval = this.isLowPowerMode ? 120000 : 60000; // 2 minutes vs 1 minute
-        this.photoInterval = setInterval(() => {
-            this.nextPhoto();
-        }, slideInterval);
-    }
-
-    nextPhoto() {
-        if (this.photos.length === 0) return;
-
-        const slides = document.querySelectorAll('.photo-slide');
-        slides[this.currentPhotoIndex].classList.remove('active');
-        
-        this.currentPhotoIndex = (this.currentPhotoIndex + 1) % this.photos.length;
-        slides[this.currentPhotoIndex].classList.add('active');
-    }
-
-    openSettings() {
-        this.domCache.settingsModal.classList.add('active');
-        this.populateSettingsForm();
-        
-        // Disable carousel navigation
-        this.disableCarouselNavigation();
-    }
-
-    closeSettings() {
-        this.domCache.settingsModal.classList.remove('active');
-        
-        // Re-enable carousel navigation
-        this.enableCarouselNavigation();
-    }
-
-    populateSettingsForm() {
-        document.getElementById('photoQuery').value = this.settings.photoQuery || 'nature landscape';
-        document.getElementById('haUrl').value = this.settings.haUrl || '';
-        document.getElementById('latitude').value = this.settings.latitude || '';
-        document.getElementById('longitude').value = this.settings.longitude || '';
-        document.getElementById('summaryEnabled').value = this.settings.summaryEnabled ? 'true' : 'false';
-        document.getElementById('summaryTime').value = this.settings.summaryTime || '08:00';
-        document.getElementById('userName').value = this.settings.userName || '';
-    }
-
-    saveSettings() {
-        const newSettings = {
-            photoQuery: document.getElementById('photoQuery').value,
-            haUrl: document.getElementById('haUrl').value,
-            latitude: parseFloat(document.getElementById('latitude').value),
-            longitude: parseFloat(document.getElementById('longitude').value),
-            summaryEnabled: document.getElementById('summaryEnabled').value === 'true',
-            summaryTime: document.getElementById('summaryTime').value,
-            userName: document.getElementById('userName').value
+        this.move = {
+            from, direction, ghost, x: 0, commit: true,
+            leaving: ghost || $(from ? 'board' : 'ambient'),
+            arriving: $(ghost ? 'grid' : to ? 'board' : 'ambient'),
         };
-
-        this.settings = { ...this.settings, ...newSettings };
-        localStorage.setItem('smartDisplaySettings', JSON.stringify(this.settings));
-
-        // Update Home Assistant iframe if URL changed
-        if (newSettings.haUrl) {
-            this.domCache.homeAssistantFrame.src = newSettings.haUrl;
-        }
-
-        // Reload data if settings changed
-        if (newSettings.photoQuery) {
-            this.loadPhotos();
-        }
-        if (newSettings.latitude && newSettings.longitude) {
-            this.loadWeather();
-        }
-
-        // Reset summary shown flag if settings changed
-        this.summaryShown = false;
-        console.log('Settings saved, summary will show at:', this.settings.summaryTime);
-
-        this.closeSettings();
+        this.page = to;
+        this.render();
+        this.dragMove(0);
     }
 
-    async loadForecast() {
-        try {
-            if (!this.settings.latitude || !this.settings.longitude) {
-                console.log('Weather coordinates not configured');
-                return;
-            }
+    moveFrames(x) {
+        const { leaving, arriving, direction } = this.move;
+        const shown = Math.min(1, Math.abs(x) / innerWidth);
+        const frame = (element, offset, visible) => ({
+            transform: `translateX(${offset}px)`,
+            opacity: element.id === 'ambient' ? visible : 1,
+        });
+        return [[leaving, frame(leaving, x, 1 - shown)], [arriving, frame(arriving, x + direction * innerWidth, shown)]];
+    }
 
-            const response = await fetch(`/api/weather?lat=${this.settings.latitude}&lon=${this.settings.longitude}`);
-            const weatherData = await response.json();
+    dragMove(x) {
+        // Only towards the page that is waiting there.
+        this.move.x = this.move.direction > 0 ? Math.min(0, x) : Math.max(0, x);
+        for (const [element, frame] of this.moveFrames(this.move.x)) Object.assign(element.style, frame, { willChange: 'transform' });
+    }
 
-            if (weatherData.error) {
-                console.error('Weather API error:', weatherData.error);
-                return;
-            }
+    settleMove(commit) {
+        const { move } = this;
+        move.commit = commit;
+        if (!commit) $('backdrop').classList.toggle('on', move.from !== 0);
+        const end = commit ? -move.direction * innerWidth : 0;
+        const from = this.moveFrames(move.x);
+        move.animations = this.moveFrames(end).map(([element, frame], i) =>
+            element.animate([from[i][1], frame], { duration: MOVE_MS, easing: EASING, fill: 'forwards' }));
+        move.animations[0].onfinish = () => this.finishMove();
+    }
 
-            this.updateForecastDisplay(weatherData);
-        } catch (error) {
-            console.error('Error loading forecast:', error);
+    finishMove() {
+        const { move } = this;
+        if (!move) return;
+        this.move = null;
+        for (const animation of move.animations || []) {
+            animation.onfinish = null;
+            animation.cancel();
+        }
+        for (const element of [move.leaving, move.arriving]) element.removeAttribute('style');
+        move.ghost?.remove();
+        if (!move.commit) this.page = move.from;
+        this.render();
+    }
+
+    pageOf(match) {
+        return this.pages.findIndex((page) => page.some(({ card }) => match(card))) + 1;
+    }
+
+    goToType(type) {
+        const page = this.pageOf((card) => card.type === type);
+        if (page) this.goTo(page);
+    }
+
+    // ---- Rendering: only the page on screen exists in the document ----
+
+    render() {
+        if (this.night) return;
+        // Both are visible while one slides over the other.
+        const crossing = this.move && !this.move.ghost;
+        $('ambient').hidden = this.page !== 0 && !crossing;
+        $('board').hidden = this.page === 0 && !crossing;
+        $('backdrop').classList.toggle('on', this.page !== 0);
+        const { sunrise, sunset } = this.data.weather?.daily || {};
+        const sky = skyAt(new Date(), sunrise?.[0], sunset?.[0]);
+        document.body.classList.toggle('day', sky.day);
+        $('backdrop').style.background = sky.color;
+        for (const dots of document.querySelectorAll('.dots')) {
+            this.fill(dots, Array.from({ length: this.pages.length + 1 }, (_, i) => `<i class="${i === this.page ? 'on' : ''}"></i>`).join(''));
+        }
+        this.renderHomePanel();
+        if (this.page === 0) return this.renderAmbient();
+        this.renderGreeting();
+
+        const placed = this.pages[this.page - 1];
+        const layout = JSON.stringify([placed, this.editing]);
+        if (layout !== this.layout) {
+            this.layout = layout;
+            $('grid').replaceChildren(...placed.map((spot) => this.createCard(spot)));
+            $('emptyBoard').hidden = placed.length > 0;
+        }
+        for (const { card } of placed) this.renderCard(card);
+    }
+
+    createCard({ card, x, y, width, height }) {
+        const type = CARD_TYPES[card.type];
+        const element = document.createElement('article');
+        element.className = 'card';
+        element.dataset.id = card.id;
+        element.style.gridArea = `${y + 1} / ${x + 1} / span ${height} / span ${width}`;
+        element.innerHTML = `<h3>${icon(type?.icon || 'note')}<span>${escapeHtml(card.title || type?.name || card.type)}</span></h3>
+            <div class="card-body"></div>
+            ${this.editing ? `<div class="edit-bar">
+                <button data-edit="earlier" aria-label="Move earlier">${icon('back')}</button>
+                <button data-edit="change" aria-label="Change">${icon('pencil')}</button>
+                <button data-edit="later" aria-label="Move later">${icon('back', 'flip')}</button></div>` : ''}`;
+        return element;
+    }
+
+    renderCard(card) {
+        const type = CARD_TYPES[card.type];
+        const element = $('grid').querySelector(`[data-id="${card.id}"].card`);
+        element.className = `card size-${card.size} ${type?.tone?.(this) || ''}`;
+        const body = element.querySelector('.card-body');
+        this.fill(body, type ? type.render(card, this) : '<p class="empty">This card type no longer exists.</p>');
+        type?.update?.(body, this);
+    }
+
+    // Skips identical markup so a tap never lands on a button being replaced.
+    fill(element, html) {
+        if (element.lastHtml === html) return;
+        element.lastHtml = html;
+        const { scrollTop } = element;
+        element.innerHTML = html;
+        element.scrollTop = scrollTop;
+    }
+
+    renderAmbient() {
+        const now = this.data.weather?.current;
+        $('weatherNow').hidden = !now;
+        if (now) this.fill($('weatherNow'), `${weatherIcon(now.weather_code)} ${round(now.temperature_2m)}°`);
+
+        // One line only: the photo is the point. A timed event beats an all-day one.
+        const soon = this.renderSoon();
+        const events = upcoming(this.data.calendar, 24).filter((e) => !soon.some((s) => s.summary === e.summary && +s.from === +e.from));
+        const next = events.find((e) => !e.allDay) || events[0];
+        $('nextEvent').hidden = !next;
+        if (next) {
+            const when = next.allDay ? 'Today' : next.from <= new Date() ? 'Now' : formatTime(next.from);
+            this.fill($('nextEvent'), `${icon('calendar')}<span>${when} · ${escapeHtml(next.short || next.summary || 'Untitled event')}</span>`);
         }
     }
 
-    updateForecastDisplay(weatherData) {
-        const forecastContent = this.domCache.forecastContent;
-        
-        if (!weatherData.daily) {
-            forecastContent.innerHTML = '<div class="loading">No forecast data available</div>';
-            return;
+    // Events that start within the hour, on a card in the corner.
+    renderSoon() {
+        const now = Date.now();
+        const soon = upcoming(this.data.calendar, 1).filter((e) => !e.allDay && e.from > now && e.from - now <= SOON_MS);
+        $('soon').hidden = soon.length === 0;
+        if (soon.length) {
+            const shown = soon.slice(0, 2);
+            this.fill($('soon'), `${shown.map((e) => `<span class="soon-event">
+                <small>In ${Math.ceil((e.from - now) / 60000)} min · ${formatTime(e.from)}</small>
+                <strong>${escapeHtml(e.short || e.summary || 'Untitled event')}</strong>
+                ${e.location ? `<small>${escapeHtml(e.location)}</small>` : ''}</span>`).join('')}
+                ${soon.length > 2 ? `<small>+${soon.length - 2} more</small>` : ''}`);
         }
+        return soon;
+    }
 
-        const forecastHtml = weatherData.daily.time.slice(0, 5).map((date, index) => {
-            let displayDate;
-            if (index === 0) {
-                displayDate = new Date();
-            } else {
-                displayDate = new Date();
-                displayDate.setDate(displayDate.getDate() + index);
+    renderGreeting() {
+        const hour = new Date().getHours();
+        const part = hour >= 5 && hour < 12 ? 'morning' : hour >= 12 && hour < 17 ? 'afternoon' : 'evening';
+        $('greeting').textContent = `Good ${part}${this.settings.userName ? `, ${this.settings.userName}` : ''}`;
+    }
+
+    // The same buttons as a Home controls card, for everything that is allowed.
+    renderHomePanel() {
+        if (!$('homePanel').hidden) this.fill($('homeBody'), CARD_TYPES.home.render({ options: {} }, this));
+    }
+
+    openPanel(id) {
+        if (id === 'homePanel' && !this.data.ha) return;
+        this.closeModals();
+        $('quickHome').hidden = !this.data.ha;
+        $('quickTimer').hidden = !this.cards.some((card) => card.type === 'timer');
+        $(id).hidden = false;
+        this.renderHomePanel();
+    }
+
+    // ---- Editing ----
+
+    setEditing(on) {
+        this.editing = on;
+        document.body.classList.toggle('editing', on);
+        if (on && this.page === 0) this.page = 1;
+        this.render();
+    }
+
+    // Shows the change at once, then saves it. "keep" is a card to stay with.
+    edit(cards, keep) {
+        this.setCards(cards);
+        if (keep) this.goTo(this.pageOf((card) => card.id === keep) || this.page);
+        this.save();
+    }
+
+    // One request at a time; edits made meanwhile go out together afterwards.
+    async save() {
+        this.unsaved = true;
+        if (this.saving) return;
+        this.saving = true;
+        while (this.unsaved) {
+            this.unsaved = false;
+            try {
+                const response = await fetch('/api/cards', {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(this.cards),
+                });
+                if (!response.ok) throw new Error((await response.json()).error);
+            } catch (error) {
+                console.error('Save failed:', error);
+                this.toast('Could not save your cards');
             }
-            
-            const dayName = displayDate.toLocaleDateString('en-US', { weekday: 'short' });
-            const dayDate = displayDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-            const weatherCode = weatherData.daily.weather_code[index] || 0;
-            const maxTemp = Math.round(weatherData.daily.temperature_2m_max[index]);
-            const minTemp = Math.round(weatherData.daily.temperature_2m_min[index]);
-            
-            const precipChance = weatherData.daily.precipitation_probability_max ? weatherData.daily.precipitation_probability_max[index] : 0;
-            const windSpeed = weatherData.daily.wind_speed_10m_max ? Math.round(weatherData.daily.wind_speed_10m_max[index]) : 0;
-            const windGust = weatherData.daily.wind_gusts_10m_max ? Math.round(weatherData.daily.wind_gusts_10m_max[index]) : 0;
-            const iconClass = this.getWeatherIcon(weatherCode) || 'fa-cloud weather-cloudy';
+        }
+        this.saving = false;
+    }
 
-            const uvIndex = weatherData.daily.uv_index_max ? weatherData.daily.uv_index_max[index] : 'N/A';
-            const uvClass = this.getUVClass(uvIndex);
-            
-            return `
-                <div class="forecast-day" onclick="smartDisplay.openHourlyForecast(${index})" style="cursor: pointer;">
-                    <div>
-                        <div class="forecast-day-name">${dayName}</div>
-                        <div class="forecast-day-date">${dayDate}</div>
-                        <div class="forecast-icon">
-                            <i class="fas ${iconClass}"></i>
-                        </div>
-                        <div class="forecast-temps">
-                            <div class="forecast-high">${maxTemp}°F</div>
-                            <div class="forecast-low">${minTemp}°F</div>
-                        </div>
-                    </div>
-                    <div class="forecast-details">
-                        <div class="forecast-detail-item">
-                            <span class="forecast-detail-label">Rain:</span> ${precipChance}%
-                        </div>
-                        <div class="forecast-detail-item">
-                            <span class="forecast-detail-label">Wind:</span> ${this.getWindArrow(weatherData.hourly.wind_direction_10m ? weatherData.hourly.wind_direction_10m[index * 12] : 0)} ${windSpeed} mph
-                        </div>
-                        <div class="forecast-detail-item">
-                            <span class="forecast-detail-label">Gusts:</span> ${windGust} mph
-                        </div>
-                        <div class="forecast-detail-item">
-                            <span class="forecast-detail-label">UV:</span> <span class="${uvClass}">${uvIndex}</span>
-                        </div>
-                    </div>
-                </div>
-            `;
+    findCard(id) {
+        return this.cards.find((card) => card.id === id);
+    }
+
+    moveCard(id, direction) {
+        const from = this.cards.findIndex((card) => card.id === id);
+        const to = from + direction;
+        if (to < 0 || to >= this.cards.length) return;
+        const cards = [...this.cards];
+        [cards[from], cards[to]] = [cards[to], cards[from]];
+        this.edit(cards, id);
+    }
+
+    changeCard(id, change) {
+        this.edit(this.cards.map((card) => (card.id === id ? { ...card, ...change } : card)), id);
+    }
+
+    removeCard(id) {
+        const before = this.cards;
+        const { title, type } = this.findCard(id);
+        this.edit(before.filter((card) => card.id !== id));
+        this.toast(`Removed ${title || CARD_TYPES[type]?.name || 'card'}`, () => this.edit(before, id));
+    }
+
+    openPicker() {
+        this.openSheet('Add a card', `<div class="picker">${Object.entries(CARD_TYPES).map(([type, { name, icon: symbol, about, once, setup }]) => {
+            const added = once && this.cards.some((card) => card.type === type);
+            return `<button data-add="${type}" ${added ? 'disabled' : ''}>${icon(symbol)}
+                <span><strong>${name}</strong><small>${added ? 'Already added' : setup?.(this) || about}</small></span></button>`;
+        }).join('')}</div>`, 'wide');
+    }
+
+    addCard(type) {
+        // randomUUID needs HTTPS or localhost, and this may be opened over the network.
+        const id = `${type}-${Math.random().toString(36).slice(2, 10)}`;
+        this.edit([...this.cards, { id, type, size: CARD_TYPES[type].sizes[0], title: '', options: {} }], id);
+        this.openEditor(id);
+    }
+
+    openEditor(id) {
+        const card = this.findCard(id);
+        const type = CARD_TYPES[card.type] || { name: card.type, sizes: [card.size] };
+        const segment = (field, choices, selected) => `<div class="segments">${Object.entries(choices).map(([value, label]) =>
+            `<button data-field="${field}" data-value="${escapeHtml(value)}" class="${value === selected ? 'on' : ''}">${escapeHtml(label)}</button>`).join('')}</div>`;
+
+        const fields = (type.fields || []).map(({ name, label, kind, choices }) => {
+            const value = card.options[name];
+            if (kind === 'choice') return `<label>${label}</label>${segment(name, choices, value || Object.keys(choices)[0])}`;
+            if (kind === 'text') return `<label>${label}<textarea data-field="${name}" rows="3" maxlength="1000">${escapeHtml(value)}</textarea></label>`;
+            const entities = this.data.ha?.entities || [];
+            return `<label>${label}</label><div class="segments wrap">${entities.map((e) =>
+                `<button data-entity="${escapeHtml(e.id)}" data-field="${name}" class="${value?.includes(e.id) ? 'on' : ''}">${escapeHtml(e.name)}</button>`).join('') || '<small>Home Assistant is not connected.</small>'}</div>`;
         }).join('');
 
-        forecastContent.innerHTML = forecastHtml;
+        // Opens beside the card, so changes are visible as they are made.
+        const spot = this.pages[this.pageOf((c) => c.id === id) - 1].find((s) => s.card.id === id);
+        const sizes = Object.fromEntries(Object.keys(SIZES).filter((size) => type.sizes.includes(size)).map((size) => [size, SIZE_NAMES[size]]));
+        this.openSheet(type.name, `<label>Size</label>${segment('size', sizes, card.size)}${fields}
+            <label>Title<input data-field="title" maxlength="60" placeholder="${escapeHtml(type.name)}" value="${escapeHtml(card.title)}"></label>
+            <div class="row"><button class="danger" data-remove>${icon('trash')} Remove</button><button class="primary" data-close>Done</button></div>`,
+        spot.x >= 2 ? 'side left' : 'side');
+        this.editingId = id;
     }
 
-    async loadAgenda() {
-        try {
-            const response = await fetch('/api/calendar/agenda');
-            const events = await response.json();
-
-            this.updateAgendaDisplay(events);
-        } catch (error) {
-            console.error('Error loading agenda:', error);
-            this.updateAgendaDisplay([]);
+    onEditorInput({ dataset, value }) {
+        const card = this.findCard(this.editingId);
+        const { field, entity } = dataset;
+        if (!card || !field) return;
+        let next = dataset.value ?? value;
+        if (entity) {
+            const picked = card.options[field] || [];
+            next = picked.includes(entity) ? picked.filter((id) => id !== entity) : [...picked, entity];
+        }
+        this.changeCard(card.id, field === 'size' || field === 'title' ? { [field]: next } : { options: { ...card.options, [field]: next } });
+        if (dataset.value !== undefined || entity) {
+            const { scrollTop } = $('sheetBody');
+            this.openEditor(card.id);
+            $('sheetBody').scrollTop = scrollTop;
         }
     }
 
-    updateAgendaDisplay(events) {
-        const agendaContent = this.domCache.agendaContent;
+    // ---- Input ----
 
-        if (events.length === 0) {
-            agendaContent.innerHTML = '<div class="loading">No upcoming events</div>';
-            return;
-        }
-
-        // Group events by day
-        const eventsByDay = {};
-        events.forEach(event => {
-            let dayKey;
-            
-            if (event.start.dateTime) {
-                // For timed events, use the date from the datetime
-                const startTime = new Date(event.start.dateTime);
-                dayKey = startTime.toDateString();
-            } else {
-                // For all-day events, use the date directly and ensure it's parsed as local time
-                const [year, month, day] = event.start.date.split('-').map(Number);
-                const startDate = new Date(year, month - 1, day); // month is 0-indexed
-                dayKey = startDate.toDateString();
-            }
-            
-            if (!eventsByDay[dayKey]) {
-                eventsByDay[dayKey] = [];
-            }
-            eventsByDay[dayKey].push(event);
-        });
-
-        // Sort days chronologically
-        const sortedDays = Object.keys(eventsByDay).sort((a, b) => {
-            return new Date(a) - new Date(b);
-        });
-        let agendaHtml = '';
-
-        sortedDays.forEach(dayKey => {
-            const dayDate = new Date(dayKey);
-            const dayHeader = dayDate.toLocaleDateString('en-US', { 
-                weekday: 'long', 
-                month: 'short', 
-                day: 'numeric' 
-            });
-            
-            agendaHtml += `<div class="agenda-day-header">${dayHeader}</div>`;
-            
-            // Sort events within each day: all-day events first, then by start time
-            const sortedEvents = eventsByDay[dayKey].sort((a, b) => {
-                const aIsAllDay = !a.start.dateTime;
-                const bIsAllDay = !b.start.dateTime;
-                
-                // All-day events first
-                if (aIsAllDay && !bIsAllDay) return -1;
-                if (!aIsAllDay && bIsAllDay) return 1;
-                
-                // Then by start time
-                const aStart = new Date(a.start.dateTime || a.start.date);
-                const bStart = new Date(b.start.dateTime || b.start.date);
-                return aStart - bStart;
-            });
-            
-            sortedEvents.forEach(event => {
-                const startTime = new Date(event.start.dateTime || event.start.date);
-                const endTime = new Date(event.end.dateTime || event.end.date);
-                const isAllDay = !event.start.dateTime; // All-day events have date but no dateTime
-                
-                let timeString;
-                let durationText;
-                let eventClass = 'agenda-event';
-                
-                if (isAllDay) {
-                    timeString = 'All day';
-                    durationText = '';
-                    eventClass += ' all-day-event';
-                } else {
-                    timeString = startTime.toLocaleTimeString('en-US', {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        hour12: true
-                    });
-                    
-                    const duration = Math.round((endTime - startTime) / (1000 * 60));
-                    durationText = duration < 60 ? `${duration}m` : `${Math.round(duration / 60)}h ${duration % 60}m`;
-                }
-
-                let locationHtml = '';
-                if (event.location) {
-                    locationHtml = `<div class="agenda-event-location">📍 ${event.location}</div>`;
-                }
-
-                agendaHtml += `
-                    <div class="${eventClass}">
-                        <div class="agenda-event-time">${timeString}</div>
-                        <div class="agenda-event-title">${event.summary}</div>
-                        ${durationText ? `<div class="agenda-event-duration">${durationText}</div>` : ''}
-                        ${locationHtml}
-                    </div>
-                `;
-            });
-        });
-
-        agendaContent.innerHTML = agendaHtml;
-    }
-
-    loadSettings() {
-        const saved = localStorage.getItem('smartDisplaySettings');
-        return saved ? JSON.parse(saved) : {
-            photoQuery: 'nature landscape',
-            haUrl: 'http://your-home-assistant-url:8123',
-            latitude: 40.7128,
-            longitude: -74.0060,
-            summaryEnabled: true,
-            summaryTime: '08:00',
-            userName: ''
+    bindEvents() {
+        $('night').onclick = () => {
+            this.nightOverride = false;
+            this.checkNight();
         };
+        $('flash').onclick = () => {
+            this.stopFlash();
+            if (this.timer.state.done) this.timer.reset();
+        };
+        $('settingsForm').onsubmit = (event) => { event.preventDefault(); this.saveSettings(); };
+
+        const commands = {
+            ambient: () => this.goTo(0),
+            quick: () => this.openPanel('quickPanel'),
+            home: () => this.openPanel('homePanel'),
+            agenda: () => this.goTo(this.pageOf((card) => card.type === 'agenda') || 1),
+            timer: () => this.goToType('timer'),
+            edit: () => this.setEditing(true),
+            done: () => this.setEditing(false),
+            add: () => this.openPicker(),
+            settings: () => this.openSettings(),
+            night: () => { this.nightOverride = true; this.checkNight(); },
+            reload: () => location.reload(),
+        };
+        let pressed = null;
+        document.addEventListener('click', (event) => {
+            const { target } = event;
+            // Pressed there too, so a page that moved up for the keyboard stays open.
+            if (target.matches('.modal')) return target === pressed && this.closeModal(target);
+            const card = target.closest('.card');
+            if (card && this.editing) {
+                const action = target.closest('[data-edit]')?.dataset.edit;
+                if (action === 'earlier' || action === 'later') this.moveCard(card.dataset.id, action === 'later' ? 1 : -1);
+                else this.openEditor(card.dataset.id);
+                return;
+            }
+            const button = target.closest('button');
+            if (!button) {
+                if (target.closest('#ambient')) this.goTo(1);
+                return;
+            }
+            const { command, add, close, remove, field, time, do: action } = button.dataset;
+            if (command) { this.closeModals(); commands[command](); }
+            else if (close !== undefined) this.closeModal(button.closest('.modal'));
+            else if (time) this.pickTime(time);
+            else if (add) this.addCard(add);
+            else if (remove !== undefined) { this.closeModals(); this.removeCard(this.editingId); }
+            else if (field) this.onEditorInput(button);
+            else if (action && card) {
+                const item = this.findCard(card.dataset.id);
+                CARD_TYPES[item.type].actions[action](button, item, this);
+            } else if (action === 'call') this.callHa(button); // home panel
+        });
+        $('sheetBody').addEventListener('input', ({ target }) => this.onEditorInput(target));
+
+        // Sideways drags the page along, up opens quick settings, down opens home
+        // control. Lists that scroll keep their vertical drags (see touch-action
+        // in the CSS).
+        let start = null;
+        let swipedAt = 0;
+        document.addEventListener('pointerdown', (event) => {
+            this.touchedAt = Date.now();
+            pressed = event.target;
+            const modal = event.target.closest('.modal');
+            const panel = modal?.matches('.top, .bottom');
+            start = this.night || !event.isPrimary || event.target.closest('#keyboard, #flash') || (modal && !panel) ? null
+                : { x: event.clientX, y: event.clientY, at: Date.now(), panel };
+        });
+        document.addEventListener('pointermove', (event) => {
+            if (!start || !event.isPrimary) return;
+            const dx = event.clientX - start.x;
+            const dy = event.clientY - start.y;
+            if (!start.axis) {
+                if (Math.max(Math.abs(dx), Math.abs(dy)) < 12) return;
+                start.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+                if (start.axis === 'x' && !start.panel) {
+                    const direction = dx < 0 ? 1 : -1;
+                    const page = this.neighbour(direction);
+                    if (page === this.page) return;
+                    // The touched card is about to move to another layer.
+                    $('display').setPointerCapture(event.pointerId);
+                    this.startMove(page, direction);
+                    start.move = this.move;
+                }
+            }
+            if (start.move) {
+                if (start.move === this.move) this.dragMove(dx);
+            } else if (!start.opened && Math.abs(dy) >= 50 && start.axis === 'y') {
+                start.opened = true;
+                if (start.panel) this.closeModals();
+                else if (!this.editing) this.openPanel(dy < 0 ? 'quickPanel' : 'homePanel');
+            }
+        });
+        const release = (event) => {
+            if (!start || !event.isPrimary) return;
+            const { axis, move, x, at } = start;
+            start = null;
+            if (axis) swipedAt = Date.now();
+            if (!move || move !== this.move) return;
+            const travelled = (x - event.clientX) * move.direction;
+            const flicked = travelled > 30 && travelled / (Date.now() - at) > 0.3; // px per ms
+            this.settleMove(event.type === 'pointerup' && (flicked || travelled > innerWidth / 4));
+        };
+        document.addEventListener('pointerup', release);
+        document.addEventListener('pointercancel', release);
+        // A swipe that ends on a button must not also press it.
+        document.addEventListener('click', (event) => {
+            if (Date.now() - swipedAt < 300) event.stopPropagation();
+        }, true);
+
+        document.addEventListener('keydown', (event) => {
+            this.touchedAt = Date.now();
+            if (event.key === 'Escape') this.closeModals();
+            if (this.night || document.querySelector('.modal:not([hidden])')) return;
+            if (event.key === 'ArrowLeft') this.step(-1);
+            if (event.key === 'ArrowRight') this.step(1);
+            if (event.key === 'ArrowUp') this.openPanel('quickPanel');
+            if (event.key === 'ArrowDown') this.openPanel('homePanel');
+        });
+        window.addEventListener('resize', () => this.setCards(this.cards));
     }
 
-    checkHourlySummary() {
-        if (!this.settings.summaryEnabled) return;
-        
-        const now = new Date();
-        const currentHour = now.getHours();
-        
-        // Reset summaryShown flag every hour to allow showing summary again
-        if (this.lastSummaryHour !== currentHour) {
-            this.summaryShown = false;
-            this.lastSummaryHour = currentHour;
-            console.log('Hourly summary reset for new hour:', currentHour);
-        }
-        
-        // Check if it's time to show the summary (every hour on the hour)
-        if (now.getMinutes() === 0 && !this.summaryShown) {
-            console.log('Auto-swiping to hourly summary at:', currentHour + ':00');
-            this.showDailySummary();
-        }
+    openSheet(title, html, style = '') {
+        this.editingId = null;
+        $('sheet').className = `modal ${style}`;
+        $('sheetTitle').textContent = title;
+        $('sheetBody').innerHTML = html;
+        $('sheet').hidden = false;
+        this.keyboard.hide();
     }
 
-    showDailySummary() {
-        this.summaryShown = true;
-        this.goToCard(1); // Go to Daily Summary card
-        this.loadSummary(true); // Force refresh for hourly updates
+    // The time wheels open on top of the settings, which stay open.
+    closeModal(modal) {
+        if (modal.id === 'wheelsPanel') modal.hidden = true;
+        else this.closeModals();
     }
 
-    async loadSummary(forceRefresh = false) {
+    closeModals() {
+        for (const modal of document.querySelectorAll('.modal')) modal.hidden = true;
+        this.keyboard.hide();
+        // Emptied once they have slid away.
+        clearTimeout(this.emptyTimer);
+        this.emptyTimer = setTimeout(() => {
+            if ($('sheet').hidden) $('sheetBody').replaceChildren();
+            if ($('homePanel').hidden) this.fill($('homeBody'), '');
+        }, MOVE_MS);
+    }
+
+    toast(message, undo) {
+        clearTimeout(this.toastTimer);
+        $('toastText').textContent = message;
+        $('toastUndo').hidden = !undo;
+        $('toastUndo').onclick = () => { $('toast').hidden = true; undo(); };
+        $('toast').hidden = false;
+        this.toastTimer = setTimeout(() => { $('toast').hidden = true; }, 7000);
+    }
+
+    // ---- Used by cards ----
+
+    async callHa(button) {
+        const { id, service } = button.dataset;
+        const name = button.querySelector('strong').textContent;
+        button.classList.add('busy');
         try {
-            const userName = this.settings.userName || '';
-            const url = forceRefresh 
-                ? `/api/summary?name=${encodeURIComponent(userName)}&refresh=true`
-                : `/api/summary?name=${encodeURIComponent(userName)}`;
-            
-            const response = await fetch(url);
-            const data = await response.json();
-            
-            this.updateSummaryDisplay(data);
-        } catch (error) {
-            console.error('Error loading summary:', error);
-            this.updateSummaryDisplay({
-                summary: "Sorry, I couldn't generate your daily summary right now.",
-                timestamp: new Date().toISOString()
+            const response = await fetch(`/api/ha/${id.split('.')[0]}/${service}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ entity_id: id }),
             });
+            this.haError = response.ok ? '' : `Could not control ${name}.`;
+        } catch {
+            this.haError = 'The display server is not responding.';
         }
+        button.classList.remove('busy');
+        this.render();
     }
 
-    async refreshSummary() {
+    // Once per hour, and only when a summary card is on screen.
+    async loadSummary() {
+        const key = `${new Date().toDateString()} ${new Date().getHours()} ${this.settings.userName}`;
+        if (this.summaryKey === key) return;
+        this.summaryKey = key;
         try {
-            // Show loading state
-            const refreshBtn = document.getElementById('summaryRefreshBtn');
-            const originalContent = refreshBtn.innerHTML;
-            refreshBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
-            refreshBtn.disabled = true;
-            
-            const userName = this.settings.userName || '';
-            const response = await fetch(`/api/summary?name=${encodeURIComponent(userName)}&refresh=true`);
-            const data = await response.json();
-            
-            this.updateSummaryDisplay(data);
-            
-            // Restore button state
-            refreshBtn.innerHTML = originalContent;
-            refreshBtn.disabled = false;
+            const response = await fetch(`/api/summary?name=${encodeURIComponent(this.settings.userName)}&${this.locationQuery()}`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            this.summary = (await response.json()).summary
+                .replace(/^```(?:html)?|```$/gm, '')
+                .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
         } catch (error) {
-            console.error('Error refreshing summary:', error);
-            
-            // Restore button state on error
-            const refreshBtn = document.getElementById('summaryRefreshBtn');
-            refreshBtn.innerHTML = '<i class="fas fa-sync-alt"></i>';
-            refreshBtn.disabled = false;
+            console.error('Summary failed:', error);
+            this.summary = '<p>Sorry, I couldn\'t generate your daily summary right now.</p>';
         }
+        this.render();
     }
 
-    updateSummaryDisplay(data) {
-        const summaryContent = this.domCache.summaryContent;
-        
-        // Format the summary with highlights
-        let formattedSummary = data.summary;
-        
-        // Add highlighting for events, weather, and tasks
-        formattedSummary = formattedSummary
-            .replace(/\*\*(.*?)\*\*/g, '<span class="highlight">$1</span>')
-            .replace(/(\d{1,2}:\d{2}\s*(?:AM|PM).*?)/g, '<span class="event-highlight">$1</span>')
-            .replace(/(All day.*?)/g, '<span class="event-highlight">$1</span>')
-            .replace(/(\d+\.?\d*°F)/gi, '<span class="weather-highlight">$1</span>')
-            .replace(/(humidity is at \d+%)/gi, '<span class="weather-highlight">$1</span>')
-            .replace(/(temperature of \d+\.?\d*°F)/gi, '<span class="weather-highlight">$1</span>')
-            .replace(/(\d+°F|sunny|cloudy|rainy|snow)/gi, '<span class="weather-highlight">$1</span>')
-            .replace(/\n/g, '<br>');
-        
-        summaryContent.innerHTML = formattedSummary;
-    }
-
-    refreshPage() {
-        // Close settings modal first
-        this.closeSettings();
-        
-        // Show a brief loading message
-        const loadingMsg = document.createElement('div');
-        loadingMsg.style.cssText = `
-            position: fixed;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            background: rgba(0,0,0,0.8);
-            color: white;
-            padding: 20px;
-            border-radius: 10px;
-            z-index: 10000;
-            font-size: 16px;
-        `;
-        loadingMsg.innerHTML = '<i class="fas fa-sync-alt fa-spin"></i> Refreshing page...';
-        document.body.appendChild(loadingMsg);
-        
-        // Refresh the page after a short delay
-        setTimeout(() => {
-            window.location.reload();
+    // There is no speaker, so the whole screen blinks, once a second: faster
+    // flashing can trigger seizures. An alarm nobody stopped stays on screen.
+    flash(text, seconds) {
+        this.stopFlash();
+        $('flashText').textContent = text;
+        $('flash').hidden = false;
+        $('flash').classList.add('lit');
+        let left = seconds * 2;
+        this.flashTimer = setInterval(() => {
+            $('flash').classList.toggle('lit');
+            if (--left > 0) return;
+            clearInterval(this.flashTimer);
+            if (!this.timer.state.done) this.stopFlash();
         }, 500);
     }
 
-    openHourlyForecast(dayIndex) {
-        const overlay = document.getElementById('hourlyForecastOverlay');
-        const title = document.getElementById('hourlyForecastTitle');
-        const grid = document.getElementById('hourlyForecastGrid');
-        
-        // Set title based on day
-        const dayNames = ['Today', 'Tomorrow', 'Wednesday', 'Thursday', 'Friday'];
-        title.textContent = `${dayNames[dayIndex]} - Hourly Forecast`;
-        
-        // Load hourly data for the selected day
-        this.loadHourlyForecastData(dayIndex, grid);
-        
-        // Show overlay
-        overlay.classList.add('active');
-        
-        // Disable carousel navigation
-        this.disableCarouselNavigation();
+    stopFlash() {
+        clearInterval(this.flashTimer);
+        $('flash').hidden = true;
     }
 
-    closeHourlyForecast() {
-        const overlay = document.getElementById('hourlyForecastOverlay');
-        overlay.classList.remove('active');
-        
-        // Re-enable carousel navigation
-        this.enableCarouselNavigation();
+    onTimer({ label, text, running, done }) {
+        $('nightNote').textContent = running || done ? `${label} ${text}` : '';
+        if (done && !this.night && !this.editing) this.goToType('timer');
+        else if (this.timer) this.render();
     }
 
-    async loadHourlyForecastData(dayIndex, grid) {
+    // ---- Photo: the background of every page, one image in memory at a time ----
+
+    async rotatePhoto() {
+        if (this.night || this.photoLoading || Date.now() - this.photoAt < PHOTO_MS - 1000) return;
+        this.photoLoading = true;
+        const scale = window.devicePixelRatio || 1;
+        const params = new URLSearchParams({
+            w: Math.round(innerWidth * scale),
+            h: Math.round(innerHeight * scale),
+            q: this.settings.photoQuery || 'nature landscape',
+        });
         try {
-            const response = await fetch(`/api/weather?lat=${this.settings.latitude}&lon=${this.settings.longitude}`);
-            const weatherData = await response.json();
-            
-            if (!weatherData.hourly) {
-                grid.innerHTML = '<div class="loading">No hourly data available</div>';
-                return;
+            const response = await fetch(`/api/photo?${params}`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const credit = decodeURIComponent(response.headers.get('X-Photo-Credit') || '');
+            const url = URL.createObjectURL(await response.blob());
+            const image = new Image();
+            image.src = url;
+            try {
+                await image.decode();
+            } catch (error) {
+                URL.revokeObjectURL(url);
+                throw error;
             }
-
-            // Get the target date
-            const targetDate = new Date();
-            targetDate.setDate(targetDate.getDate() + dayIndex);
-            const targetDateString = targetDate.toISOString().split('T')[0];
-
-            // Filter hourly data for the target day
-            const hourlyData = [];
-            for (let i = 0; i < weatherData.hourly.time.length; i++) {
-                const hourTime = new Date(weatherData.hourly.time[i]);
-                const hourDateString = hourTime.toISOString().split('T')[0];
-                
-                if (hourDateString === targetDateString) {
-                    hourlyData.push({
-                        time: hourTime,
-                        temperature: weatherData.hourly.temperature_2m[i],
-                        weatherCode: weatherData.hourly.weather_code[i],
-                        precipitation: weatherData.hourly.precipitation_probability[i],
-                        uvIndex: weatherData.hourly.uv_index[i],
-                        windSpeed: weatherData.hourly.wind_speed_10m[i],
-                        windDirection: weatherData.hourly.wind_direction_10m[i]
-                    });
-                }
-            }
-
-            // Generate HTML for hourly forecast
-            const hourlyHTML = hourlyData.map(hour => {
-                const timeString = hour.time.toLocaleTimeString('en-US', { 
-                    hour: '2-digit', 
-                    minute: '2-digit', 
-                    hour12: true 
-                });
-                
-                const weatherIcon = this.getWeatherIcon(hour.weatherCode);
-                const uvClass = this.getUVClass(hour.uvIndex);
-                
-                return `
-                    <div class="hourly-forecast-item">
-                        <div class="hourly-time">${timeString}</div>
-                        <div class="hourly-temp">${Math.round(hour.temperature)}°F</div>
-                        <div class="hourly-icon">
-                            <i class="fas ${weatherIcon}"></i>
-                        </div>
-                        <div class="hourly-precip">${hour.precipitation}% rain</div>
-                        <div class="hourly-uv ${uvClass}">UV: ${hour.uvIndex}</div>
-                        <div class="hourly-wind">${Math.round(hour.windSpeed)} mph</div>
-                    </div>
-                `;
-            }).join('');
-
-            grid.innerHTML = hourlyHTML;
-
+            if (this.night) return URL.revokeObjectURL(url);
+            // Two photos exist only while one fades over the other.
+            const old = [...$('photos').children];
+            const oldUrl = this.photoUrl;
+            this.photoUrl = url;
+            $('photos').append(image);
+            const fade = image.animate({ opacity: [0, 1] }, { duration: 1200, easing: 'ease-in-out' });
+            fade.onfinish = () => {
+                for (const photo of old) photo.remove();
+                if (oldUrl) URL.revokeObjectURL(oldUrl);
+            };
+            $('photoCredit').textContent = credit && `Photo by ${credit} on Unsplash`;
+            this.photoAt = Date.now();
         } catch (error) {
-            console.error('Error loading hourly forecast:', error);
-            grid.innerHTML = '<div class="loading">Error loading hourly forecast</div>';
+            console.error('Photo failed:', error); // tried again next minute
+        } finally {
+            this.photoLoading = false;
         }
     }
 
-    getUVClass(uvIndex) {
-        if (uvIndex <= 2) return 'uv-low';
-        if (uvIndex <= 5) return 'uv-moderate';
-        if (uvIndex <= 7) return 'uv-high';
-        if (uvIndex <= 10) return 'uv-very-high';
-        return 'uv-extreme';
+    clearPhoto() {
+        $('photos').replaceChildren();
+        $('photoCredit').textContent = '';
+        if (this.photoUrl) URL.revokeObjectURL(this.photoUrl);
+        this.photoUrl = null;
+        this.photoAt = 0;
     }
 
-    disableCarouselNavigation() {
-        // Disable touch areas
-        this.domCache.leftTouchArea.style.pointerEvents = 'none';
-        this.domCache.rightTouchArea.style.pointerEvents = 'none';
-        
-        // Disable keyboard navigation
-        this.carouselNavigationDisabled = true;
-        
-        // Disable mouse/touch swipe events
-        this.swipeEventsDisabled = true;
-        
-        // Disable body scrolling on Raspberry Pi
-        document.body.style.overflow = 'hidden';
-        document.body.style.position = 'fixed';
-        document.body.style.width = '100%';
+    // ---- Settings ----
+
+    openSettings() {
+        const form = $('settingsForm').elements;
+        for (const name of Object.keys(SETTINGS)) {
+            if (form[name].type === 'checkbox') form[name].checked = this.settings[name];
+            else form[name].value = this.settings[name];
+        }
+        this.showTimes();
+        $('settingsModal').hidden = false;
     }
 
-    enableCarouselNavigation() {
-        // Re-enable touch areas
-        this.domCache.leftTouchArea.style.pointerEvents = 'auto';
-        this.domCache.rightTouchArea.style.pointerEvents = 'auto';
-        
-        // Re-enable keyboard navigation
-        this.carouselNavigationDisabled = false;
-        
-        // Re-enable mouse/touch swipe events
-        this.swipeEventsDisabled = false;
-        
-        // Re-enable body scrolling on Raspberry Pi
-        document.body.style.overflow = '';
-        document.body.style.position = '';
-        document.body.style.width = '';
+    showTimes() {
+        for (const button of document.querySelectorAll('[data-time]')) {
+            const name = button.dataset.time;
+            const label = (time) => formatTime(new Date(`2000-01-01T${time}`));
+            const own = $('settingsForm').elements[name].value;
+            const preset = this.data.config[name];
+            button.textContent = own ? label(own) : preset ? `${label(preset)} (.env)` : 'Off';
+        }
+    }
+
+    pickTime(name) {
+        const input = $('settingsForm').elements[name];
+        const save = (value) => { input.value = value; this.showTimes(); };
+        openWheels({
+            title: name === 'nightStart' ? 'Night mode starts' : 'Night mode ends',
+            columns: TIME_COLUMNS,
+            selected: timeToWheels(input.value || this.data.config[name] || (name === 'nightStart' ? '22:00' : '07:00')),
+            onSet: (wheels) => save(wheelsToTime(wheels)),
+            reset: { label: this.data.config[name] ? 'Use .env' : 'Off', action: () => save('') },
+        });
+    }
+
+    saveSettings() {
+        const form = $('settingsForm').elements;
+        const saved = {};
+        for (const name of Object.keys(SETTINGS)) {
+            saved[name] = form[name].type === 'checkbox' ? form[name].checked : form[name].value.trim();
+        }
+        localStorage.setItem('smartDisplaySettings', JSON.stringify(saved));
+        const newPhotos = saved.photoQuery !== this.settings.photoQuery;
+        this.settings = saved;
+        this.closeModals();
+        this.connect(); // the stream carries the location
+        this.checkNight();
+        if (newPhotos) {
+            this.photoAt = 0;
+            this.rotatePhoto();
+        }
     }
 }
 
-// Initialize the smart display when the page loads
-let smartDisplay;
-document.addEventListener('DOMContentLoaded', () => {
-    smartDisplay = new SmartDisplay();
-});
+document.documentElement.classList.toggle('kiosk', new URLSearchParams(location.search).has('kiosk'));
+window.smartDisplay = new SmartDisplay();

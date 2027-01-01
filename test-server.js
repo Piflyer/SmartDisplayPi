@@ -1,183 +1,135 @@
-const express = require('express');
-const path = require('path');
-const cors = require('cors');
+// The real app with mock data and a fake Home Assistant, so the SSE stream and
+// the HA proxy can be checked without any keys. Reads no .env or token.json.
+const http = require('http');
+const { createApp } = require('./server');
+const { createHomeAssistant } = require('./lib/home-assistant');
 
-const app = express();
 const PORT = process.env.PORT || 3000;
+const TOKEN = 'mock-token';
+const HOUR = 60 * 60 * 1000;
+const pad = (n) => String(n).padStart(2, '0');
+const localDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const day = (offset) => {
+  const d = new Date();
+  d.setDate(d.getDate() + offset);
+  return localDate(d);
+};
 
-// Middleware
-app.use(cors());
-app.use(express.json());
-app.use(express.static('public'));
-
-// Routes
-app.get('/', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
-});
-
-// Mock API endpoints for testing
-app.get('/api/photos/:albumId', (req, res) => {
-  // Return mock photo data
-  res.json({
-    mediaItems: [
-      {
-        id: '1',
-        baseUrl: 'https://picsum.photos/1920/1080?random=1',
-        filename: 'photo1.jpg'
-      },
-      {
-        id: '2',
-        baseUrl: 'https://picsum.photos/1920/1080?random=2',
-        filename: 'photo2.jpg'
-      },
-      {
-        id: '3',
-        baseUrl: 'https://picsum.photos/1920/1080?random=3',
-        filename: 'photo3.jpg'
-      }
-    ]
+function calendar() {
+  const event = (summary, startHours, hours, location) => ({
+    summary,
+    location,
+    start: { dateTime: new Date(Date.now() + startHours * HOUR).toISOString() },
+    end: { dateTime: new Date(Date.now() + (startHours + hours) * HOUR).toISOString() },
   });
-});
+  return [
+    { summary: 'Recycling day', start: { date: day(0) }, end: { date: day(1) } },
+    event('Morning Standup', -0.25, 0.5),
+    event('Dentist: routine cleaning and check-up with Dr. Alvarez', 0.6, 0.5, 'Main Street Clinic'),
+    event('Lunch with client', 4, 1, 'Café & Bar'),
+    event('Weekly Planning', 26, 1),
+    event('Team Building', 72, 3),
+  ];
+}
 
-app.get('/api/calendar/events', (req, res) => {
-  // Return mock calendar events
-  res.json([
-    {
-      summary: 'Team Meeting',
-      start: {
-        dateTime: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
-      }
-    },
-    {
-      summary: 'Lunch with Client',
-      start: {
-        dateTime: new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString()
-      }
-    }
-  ]);
-});
-
-app.get('/api/calendar/agenda', (req, res) => {
-  // Return mock calendar agenda for next week
+function weather() {
+  const days = [0, 1, 2, 3, 4];
+  const hours = days.flatMap((d) => Array.from({ length: 24 }, (_, h) => ({ d, h })));
   const now = new Date();
-  res.json([
-    {
-      summary: 'Morning Standup',
-      start: {
-        dateTime: new Date(now.getTime() + 30 * 60 * 1000).toISOString()
-      },
-      end: {
-        dateTime: new Date(now.getTime() + 60 * 60 * 1000).toISOString()
-      }
-    },
-    {
-      summary: 'Team Meeting',
-      start: {
-        dateTime: new Date(now.getTime() + 2 * 60 * 60 * 1000).toISOString()
-      },
-      end: {
-        dateTime: new Date(now.getTime() + 3 * 60 * 60 * 1000).toISOString()
-      }
-    },
-    {
-      summary: 'Lunch with Client',
-      start: {
-        dateTime: new Date(now.getTime() + 4 * 60 * 60 * 1000).toISOString()
-      },
-      end: {
-        dateTime: new Date(now.getTime() + 5 * 60 * 60 * 1000).toISOString()
-      }
-    },
-    {
-      summary: 'Project Review',
-      start: {
-        dateTime: new Date(now.getTime() + 6 * 60 * 60 * 1000).toISOString()
-      },
-      end: {
-        dateTime: new Date(now.getTime() + 7 * 60 * 60 * 1000).toISOString()
-      }
-    },
-    {
-      summary: 'Weekly Planning',
-      start: {
-        dateTime: new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString()
-      },
-      end: {
-        dateTime: new Date(now.getTime() + 25 * 60 * 60 * 1000).toISOString()
-      }
-    },
-    {
-      summary: 'Client Presentation',
-      start: {
-        dateTime: new Date(now.getTime() + 2 * 24 * 60 * 60 * 1000).toISOString()
-      },
-      end: {
-        dateTime: new Date(now.getTime() + 2 * 24 * 60 * 60 * 1000 + 2 * 60 * 60 * 1000).toISOString()
-      }
-    },
-    {
-      summary: 'Team Building',
-      start: {
-        dateTime: new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000).toISOString()
-      },
-      end: {
-        dateTime: new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000 + 3 * 60 * 60 * 1000).toISOString()
-      }
-    },
-    {
-      summary: 'Product Launch',
-      start: {
-        dateTime: new Date(now.getTime() + 5 * 24 * 60 * 60 * 1000).toISOString()
-      },
-      end: {
-        dateTime: new Date(now.getTime() + 5 * 24 * 60 * 60 * 1000 + 4 * 60 * 60 * 1000).toISOString()
-      }
-    }
-  ]);
-});
-
-app.get('/api/weather', (req, res) => {
-  // Return mock OpenMeteo weather data in Fahrenheit with additional details
-  res.json({
+  return {
     current: {
-      temperature_2m: 72.5,
-      weather_code: 0,
-      relative_humidity_2m: 65,
-      wind_speed_10m: 8.5,
-      wind_direction_10m: 180,
-      wind_gusts_10m: 12.3
+      time: `${localDate(now)}T${pad(now.getHours())}:00`,
+      temperature_2m: 72.5, weather_code: 0, relative_humidity_2m: 65,
+      wind_speed_10m: 8.5, wind_direction_10m: 180, wind_gusts_10m: 12.3, uv_index: 4,
     },
-          daily: {
-        time: [
-          new Date().toISOString().split('T')[0],
-          new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-          new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-          new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-          new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
-        ],
-        weather_code: [0, 1, 2, 3, 0],
-        temperature_2m_max: [78, 75, 72, 68, 74],
-        temperature_2m_min: [62, 58, 55, 52, 60],
-        precipitation_probability_max: [5, 15, 45, 80, 10],
-        wind_speed_10m_max: [12, 8, 15, 20, 6],
-        wind_gusts_10m_max: [18, 12, 22, 28, 10],
-        wind_direction_10m_max: [180, 225, 270, 315, 90]
-      },
     hourly: {
-      time: [
-        new Date().toISOString(),
-        new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-        new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
-        new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString(),
-        new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString()
-      ],
-      precipitation_probability: [5, 10, 15, 20, 25]
-    }
-  });
-});
+      time: hours.map(({ d, h }) => `${day(d)}T${pad(h)}:00`),
+      temperature_2m: hours.map(({ h }) => 60 + Math.round(12 * Math.sin((h / 24) * Math.PI))),
+      weather_code: hours.map(({ h }) => (h > 14 ? 61 : 1)),
+      precipitation_probability: hours.map(({ h }) => h * 3),
+      wind_speed_10m: hours.map(() => 8),
+      uv_index: hours.map(({ h }) => (h > 8 && h < 17 ? 5 : 0)),
+    },
+    daily: {
+      time: days.map(day),
+      weather_code: [0, 2, 61, 71, 95],
+      temperature_2m_max: [78, 75, 72, 38, 74],
+      temperature_2m_min: [62, 58, 55, 25, 60],
+      precipitation_probability_max: [5, 15, 45, 80, 10],
+      wind_speed_10m_max: [12, 8, 15, 20, 6],
+      wind_gusts_10m_max: [18, 12, 22, 28, 10],
+      wind_direction_10m_dominant: [180, 225, 270, 315, 90],
+      uv_index_max: [5, 6, 3, 1, 8],
+      sunrise: days.map((d) => `${day(d)}T07:13`),
+      sunset: days.map((d) => `${day(d)}T16:22`),
+    },
+  };
+}
 
-app.listen(PORT, () => {
-  console.log(`✅ Smart Display test server running on port ${PORT}`);
-  console.log(`🌐 Open http://localhost:${PORT} in your browser`);
-  console.log(`📝 This is a test version with mock data`);
+// A drawn landscape, so text contrast over a photo can be judged offline.
+function landscape(width, height) {
+  const hue = Math.floor(Math.random() * 360);
+  return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 800 480" preserveAspectRatio="xMidYMid slice">
+    <rect width="800" height="480" fill="hsl(${hue} 55% 78%)"/><circle cx="590" cy="130" r="46" fill="#fff6d8"/>
+    <path d="M0 300L160 150l130 120 120-90 170 150 110-80 110 90v140H0z" fill="hsl(${hue} 30% 52%)"/>
+    <path d="M0 370q200-90 420-20t380-30v160H0z" fill="hsl(${hue + 40} 30% 34%)"/></svg>`);
+}
+
+// Just enough of the Home Assistant REST API for the proxy to talk to.
+function startFakeHomeAssistant() {
+  const states = new Map([
+    ['light.bedroom', 'Bedroom Light', 'off'],
+    ['light.desk', 'Desk Lamp', 'on'],
+    ['switch.fan', 'Fan', 'off'],
+    ['scene.movie', 'Movie Night', 'unknown'],
+    ['sensor.temperature', 'Room', '21.5', '°C'],
+  ].map(([id, name, state, unit]) => [id, { entity_id: id, state, attributes: { friendly_name: name, unit_of_measurement: unit } }]));
+
+  const server = http.createServer(async (req, res) => {
+    const send = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+    if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, {});
+    const [, , kind, a, service] = req.url.split('/');
+    if (kind === 'states') return a ? send(states.has(a) ? 200 : 404, states.get(a) || {}) : send(200, [...states.values()]);
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const entity = states.get(JSON.parse(body).entity_id);
+    if (service === 'turn_on') entity.state = 'on';
+    if (service === 'turn_off') entity.state = 'off';
+    if (service === 'toggle') entity.state = entity.state === 'on' ? 'off' : 'on';
+    send(200, [entity]);
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
+}
+
+startFakeHomeAssistant().then((haPort) => {
+  // MOCK_HA_URL=http://127.0.0.1:1 shows how an unreachable HA looks.
+  const url = process.env.MOCK_HA_URL || `http://127.0.0.1:${haPort}`;
+  const app = createApp({
+    location: { lat: 40.7128, lon: -74.006 },
+    config: { summary: true, nightStart: process.env.NIGHT_START || '', nightEnd: process.env.NIGHT_END || '' },
+    sources: {
+      weather: async () => weather(),
+      calendar: async () => calendar(),
+      shorten: async (events) => {
+        for (const e of events) if (e.summary.startsWith('Dentist')) e.short = 'Dentist check-up';
+        return true;
+      },
+      tasks: async () => [{ title: 'Water the plants', notes: '', due: null }],
+      health: async () => ({
+        date: day(0), steps: 8430, restingHeartRate: 58,
+        sleep: { minutes: 407, stages: { deep: 114, light: 198, rem: 94, awake: 56 } },
+      }),
+      summary: async ({ userName }) => ({
+        summary: `<h1>Hey ${userName},</h1><h2>Today's Events:</h2><ul><li><strong>All day</strong> : Recycling day</li></ul><img src=x onerror="document.title='unsafe'">`,
+        timestamp: new Date().toISOString(),
+      }),
+      photo: async ({ width, height }) => ({
+        type: 'image/svg+xml',
+        credit: 'Mock Photographer',
+        body: landscape(width, height),
+      }),
+      ha: createHomeAssistant({ url, token: TOKEN, entities: 'light.bedroom,light.desk,switch.fan,scene.movie,sensor.temperature' }),
+    },
+  });
+  app.listen(PORT, '127.0.0.1', () => console.log(`Test server with mock data on http://localhost:${PORT}`));
 });
