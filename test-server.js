@@ -75,6 +75,16 @@ function landscape(width, height) {
     <path d="M0 370q200-90 420-20t380-30v160H0z" fill="hsl(${hue + 40} 30% 34%)"/></svg>`);
 }
 
+// Matches the totals of the mock sleep below.
+function sleepNight() {
+  const stages = [['awake', 6], ['light', 30], ['deep', 50], ['light', 28], ['rem', 14], ['awake', 10], ['light', 20], ['deep', 40],
+    ['light', 40], ['rem', 25], ['awake', 15], ['deep', 24], ['light', 45], ['rem', 30], ['awake', 1], ['light', 35], ['rem', 25], ['awake', 24]];
+  let at = 0;
+  const chart = stages.map(([stage, length]) => [stage, (at += length) - length, length]);
+  const start = new Date(`${day(-1)}T23:10:00`).getTime();
+  return { start, end: start + at * 60000, chart };
+}
+
 // Just enough of the Home Assistant REST API for the proxy to talk to.
 function startFakeHomeAssistant() {
   const states = new Map([
@@ -82,8 +92,11 @@ function startFakeHomeAssistant() {
     ['light.desk', 'Desk Lamp', 'on'],
     ['switch.fan', 'Fan', 'off'],
     ['scene.movie', 'Movie Night', 'unknown'],
-    ['sensor.temperature', 'Room', '21.5', '°C'],
-  ].map(([id, name, state, unit]) => [id, { entity_id: id, state, attributes: { friendly_name: name, unit_of_measurement: unit } }]));
+    ['sensor.temperature', 'Living Room Temperature', '21.4837', '°C', 'temperature'],
+    ['sensor.humidity', 'Living Room Humidity', '45.2', '%', 'humidity'],
+    ['sensor.nursery', 'Nursery Temperature', 'unavailable', '°C', 'temperature'],
+    ['sensor.co2', 'Office CO2', '1012', 'ppm', 'carbon_dioxide'],
+  ].map(([id, name, state, unit, kind]) => [id, { entity_id: id, state, attributes: { friendly_name: name, unit_of_measurement: unit, device_class: kind } }]));
 
   const server = http.createServer(async (req, res) => {
     const send = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
@@ -142,7 +155,7 @@ startFakeHomeAssistant().then((haPort) => {
       tasks: async () => [{ title: 'Water the plants', notes: '', due: null }],
       health: async () => ({
         date: day(0), steps: 8430, restingHeartRate: 58,
-        sleep: { minutes: 407, stages: { deep: 114, light: 198, rem: 94, awake: 56 } },
+        sleep: { minutes: 407, efficiency: 88, stages: { deep: 114, light: 198, rem: 94, awake: 56 }, ...sleepNight() },
       }),
       summary: async ({ userName }) => ({
         summary: `<h1>Hey ${userName},</h1><h2>Today's Events:</h2><ul><li><strong>All day</strong> : Recycling day</li></ul><img src=x onerror="document.title='unsafe'">`,
@@ -154,7 +167,7 @@ startFakeHomeAssistant().then((haPort) => {
         body: landscape(width, height),
       }),
       spotify: fakeSpotify(),
-      ha: createHomeAssistant({ url, token: TOKEN, entities: 'light.bedroom,light.desk,switch.fan,scene.movie,sensor.temperature' }),
+      ha: createHomeAssistant({ url, token: TOKEN, entities: 'light.bedroom,light.desk,switch.fan,scene.movie,sensor.temperature,sensor.humidity,sensor.nursery,sensor.co2' }),
     },
   });
   app.listen(PORT, '127.0.0.1', () => console.log(`Test server with mock data on http://localhost:${PORT}`));

@@ -7,7 +7,7 @@
 //   tone(app)           optional, a CSS class that colours the card
 //   update(el, app)     optional, for parts that change too often to re-render
 //   actions             optional, { name(element, card, app) } for data-do="name"
-//   fields              optional settings: kind is "choice", "text" or "entities"
+//   fields              optional settings: kind is "choice", "text" or "entities" (only: which ones to offer)
 //   setup(app)          optional, returns a hint when the card needs .env settings
 //   once                true if a second copy makes no sense
 import {
@@ -17,6 +17,48 @@ import {
 import { openWheels } from './wheels.js';
 
 const HA_ICONS = { light: 'bulb', scene: 'spark', script: 'spark', cover: 'home', sensor: 'note', binary_sensor: 'note' };
+const SENSOR_ICONS = { temperature: 'thermometer', humidity: 'drop', moisture: 'drop' };
+
+const isSensor = (e) => e.id.startsWith('sensor.');
+const isControl = (e) => !isSensor(e);
+
+// The entities picked for a card, or every one of its kind when none are.
+const shownEntities = (card, ha, kind) => (card.options.entities?.length
+    ? card.options.entities.map((id) => ha.entities.find((e) => e.id === id) || { id, name: id, state: 'unavailable' })
+    : ha.entities.filter(kind));
+
+// "21.4837" and "°C" become "21.5°C". Words such as "charging" stay as they are.
+function reading({ state, unit = '' }) {
+    if (['unavailable', 'unknown', ''].includes(state)) return '–';
+    const value = unit && Number.isFinite(Number(state)) ? Number(state).toLocaleString('en-US', { maximumFractionDigits: 1 }) : state;
+    return `${value}${/^[°%]/.test(unit) ? '' : ' '}${unit}`.trim();
+}
+
+const STAGES = { awake: 'Awake', rem: 'REM', light: 'Light', deep: 'Deep' };
+
+// The night as four rows, awake on top and deep sleep at the bottom. A thin
+// line joins each stage to the next, and the corner it leaves from is square.
+function sleepChart({ start, end, chart, stages, efficiency }) {
+    const names = Object.keys(STAGES);
+    const total = (end - start) / 60000;
+    const x = (minutes) => `${((minutes / total) * 100).toFixed(2)}%`;
+    const row = chart.map(([stage]) => names.indexOf(stage));
+    // Rows between segment i and the next: above 0 goes down, 0 means no line.
+    const step = (i) => (chart[i] && chart[i + 1] && chart[i + 1][1] - chart[i][1] - chart[i][2] < 1 ? row[i + 1] - row[i] : 0);
+    const bars = chart.map(([stage, from, length], i) => {
+        const before = step(i - 1);
+        const after = step(i);
+        const square = [before > 0 && 'tl', after < 0 && 'tr', after > 0 && 'br', before < 0 && 'bl'].filter(Boolean).join(' ');
+        const line = after ? `<i class="link" style="left:${x(from + length)};top:${Math.min(row[i], row[i + 1]) * 25 + 12.5}%;height:${Math.abs(after) * 25}%;
+            background:linear-gradient(${after > 0 ? 'to bottom' : 'to top'},var(--${stage}) 30%,var(--${chart[i + 1][0]}) 70%)"></i>` : '';
+        return `${line}<i class="stage ${square}" style="left:${x(from)};width:${x(length)};top:${row[i] * 25 + 5}%;background:var(--${stage})"></i>`;
+    });
+    return `<div class="sleep-chart" role="img" aria-label="Sleep stages through the night">
+        <div class="sleep-names">${names.map((s) => `<small>${STAGES[s]}<span> ${formatMinutes(stages[s] ?? 0)}</span></small>`).join('')}</div>
+        <div class="sleep-plot">${bars.join('')}</div>
+        <div class="sleep-times"><small>${formatTime(new Date(start))}</small>
+            ${efficiency ? `<small class="efficiency">${efficiency}% asleep</small>` : ''}<small>${formatTime(new Date(end))}</small></div></div>`;
+}
 
 const empty = (text) => `<p class="empty">${text}</p>`;
 
@@ -107,22 +149,19 @@ export const CARD_TYPES = {
         icon: 'home',
         about: 'Home Assistant buttons you pick',
         sizes: ['wide', 'small', 'large', 'full'],
-        fields: [{ name: 'entities', label: 'Buttons (none selected shows all)', kind: 'entities' }],
+        fields: [{ name: 'entities', label: 'Buttons (none selected shows all)', kind: 'entities', only: isControl }],
         setup: ({ data }) => !data.ha && 'Needs HA_URL and HA_TOKEN in .env',
         render(card, app) {
             const { ha } = app.data;
             if (!ha) return empty('Set HA_URL and HA_TOKEN in .env to control your home from here.');
-            const picked = card.options.entities || [];
-            const shown = picked.length
-                ? picked.map((id) => ha.entities.find((e) => e.id === id) || { id, name: id, state: 'unavailable' })
-                : ha.entities;
+            const shown = shownEntities(card, ha, isControl);
             const notice = ha.online ? app.haError : `${ha.error}. Showing the last known state.`;
             return `${notice ? `<p class="notice">${escapeHtml(notice)}</p>` : ''}
                 ${ha.online && !shown.length ? empty('No entities found. List some in HA_ENTITIES.') : ''}
                 <div class="ha-grid">${shown.map((e) => {
                     const action = HA_ACTIONS[e.id.split('.')[0]];
                     const on = ['on', 'open', 'playing'].includes(e.state);
-                    const state = ['turn_on', 'press'].includes(action) && e.state !== 'unavailable' ? 'Tap to run' : `${e.state} ${e.unit || ''}`;
+                    const state = ['turn_on', 'press'].includes(action) && e.state !== 'unavailable' ? 'Tap to run' : isSensor(e) ? reading(e) : e.state;
                     return `<button class="ha-button ${on ? 'on' : ''} ${action ? '' : 'readonly'}" data-do="call" data-id="${escapeHtml(e.id)}"
                         data-service="${action || ''}" ${!action || !ha.online || e.state === 'unavailable' ? 'disabled' : ''}>
                         ${icon(HA_ICONS[e.id.split('.')[0]] || 'power')}
@@ -130,6 +169,23 @@ export const CARD_TYPES = {
                 }).join('')}</div>`;
         },
         actions: { call: (element, card, app) => app.callHa(element) },
+    },
+
+    sensors: {
+        name: 'Sensors',
+        icon: 'thermometer',
+        about: 'Temperature, humidity and other readings',
+        sizes: ['wide', 'small', 'large', 'full'],
+        fields: [{ name: 'entities', label: 'Sensors (none selected shows all)', kind: 'entities', only: isSensor }],
+        setup: ({ data }) => !data.ha && 'Needs HA_URL and HA_TOKEN in .env',
+        render(card, { data: { ha } }) {
+            if (!ha) return empty('Set HA_URL and HA_TOKEN in .env to see your sensors here.');
+            const shown = shownEntities(card, ha, isSensor);
+            return `${ha.online ? '' : `<p class="notice">${escapeHtml(ha.error)}. Showing the last known readings.</p>`}
+                ${ha.online && !shown.length ? empty('No sensors found. List some in HA_ENTITIES.') : ''}
+                <div class="readings">${shown.map((e) => `<div class="reading">${icon(SENSOR_ICONS[e.kind] || 'note')}
+                    <span><strong>${escapeHtml(reading(e))}</strong><small>${escapeHtml(e.name)}</small></span></div>`).join('')}</div>`;
+        },
     },
 
     timer: {
@@ -225,10 +281,21 @@ export const CARD_TYPES = {
                 sleep: ['Last night', sleep ? formatMinutes(sleep.minutes) : '–', stages],
             };
             const show = stats[card.options.show] ? [card.options.show] : Object.keys(stats);
-            return `<div class="stats">${show.map((key) => {
+            // The chart sits under the numbers, or beside them on a wide sleep card.
+            const night = sleep?.chart && show.includes('sleep');
+            const inline = night && (['large', 'full'].includes(card.size) || (card.size === 'wide' && show.length === 1));
+            return `<div class="stats ${inline ? 'with-chart' : ''}">${show.map((key) => {
                 const [label, value, note] = stats[key];
-                return `<div class="stat"><small>${label}</small><strong>${value}</strong><small class="stat-note">${note}</small></div>`;
-            }).join('')}</div>`;
+                const tap = key === 'sleep' && night && !inline;
+                return `<${tap ? 'button data-do="chart"' : 'div'} class="stat"><small>${label}</small><strong>${value}</strong>
+                    ${inline ? (card.size === 'wide' && sleep.efficiency ? `<small>${sleep.efficiency}% asleep</small>` : '') : `<small class="stat-note">${note}</small>`}</${tap ? 'button' : 'div'}>`;
+            }).join('')}${inline ? sleepChart(sleep) : ''}</div>`;
+        },
+        actions: {
+            chart(element, card, app) {
+                const { sleep } = app.data.health;
+                app.openSheet(`Last night: ${formatMinutes(sleep.minutes)} asleep`, sleepChart(sleep), 'wide');
+            },
         },
     },
 

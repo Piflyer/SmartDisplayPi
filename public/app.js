@@ -497,13 +497,13 @@ class SmartDisplay {
         const segment = (field, choices, selected) => `<div class="segments">${Object.entries(choices).map(([value, label]) =>
             `<button data-field="${field}" data-value="${escapeHtml(value)}" class="${value === selected ? 'on' : ''}">${escapeHtml(label)}</button>`).join('')}</div>`;
 
-        const fields = (type.fields || []).map(({ name, label, kind, choices }) => {
+        const fields = (type.fields || []).map(({ name, label, kind, choices, only }) => {
             const value = card.options[name];
             if (kind === 'choice') return `<label>${label}</label>${segment(name, choices, value || Object.keys(choices)[0])}`;
             if (kind === 'text') return `<label>${label}<textarea data-field="${name}" rows="3" maxlength="1000">${escapeHtml(value)}</textarea></label>`;
-            const entities = this.data.ha?.entities || [];
+            const entities = (this.data.ha?.entities || []).filter((e) => only(e) || value?.includes(e.id));
             return `<label>${label}</label><div class="segments wrap">${entities.map((e) =>
-                `<button data-entity="${escapeHtml(e.id)}" data-field="${name}" class="${value?.includes(e.id) ? 'on' : ''}">${escapeHtml(e.name)}</button>`).join('') || '<small>Home Assistant is not connected.</small>'}</div>`;
+                `<button data-entity="${escapeHtml(e.id)}" data-field="${name}" class="${value?.includes(e.id) ? 'on' : ''}">${escapeHtml(e.name)}</button>`).join('') || `<small>${this.data.ha?.online ? 'Nothing found. List some in HA_ENTITIES.' : 'Home Assistant is not connected.'}</small>`}</div>`;
         }).join('');
 
         // Opens beside the card, so changes are visible as they are made.

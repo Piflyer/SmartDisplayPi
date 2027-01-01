@@ -15,6 +15,9 @@ Turn your Raspberry Pi into a beautiful, Nest Hub-style smart display! This proj
   <img src="images/cards.png" alt="A page of cards" width="600">
   <p><em>A page of cards</em></p>
 
+  <img src="images/sleep.png" alt="Health card with steps, resting pulse and a chart of sleep stages" width="600">
+  <p><em>Health, with last night's sleep stages</em></p>
+
   <img src="images/quick-settings.png" alt="Quick settings along the bottom edge" width="600">
   <p><em>Quick settings, swiped up from the bottom</em></p>
 
@@ -47,9 +50,10 @@ Without a touchscreen, use the arrow keys, or click the bar at the bottom of the
 | Forecast | 5 days; tap a day for the hours |
 | Calendar | The next 24 hours or 7 days from Google Calendar |
 | Home controls | The Home Assistant buttons you pick; add one card per room |
+| Sensors | Temperature, humidity and other Home Assistant readings |
 | Timer | Countdown and Pomodoro; tap the time to set any length. The screen flashes when it ends |
 | Spotify | The current song on any device, with play, skip, volume and device buttons (optional) |
-| Health | Steps, resting pulse and sleep from Google Health (optional) |
+| Health | Steps, resting pulse and sleep from Google Health, with a chart of your sleep stages and the share of the night you slept (optional) |
 | Daily summary | Written by Google Gemini, opened every hour (optional) |
 | Note | Your own text |
 
@@ -126,9 +130,11 @@ Changes save as you go to `cards.json` and appear on every connected display. Ta
 
 1. In Home Assistant, open your profile, then **Security**, and create a long-lived access token.
 2. Set `HA_URL` and `HA_TOKEN` in `.env`. The token never reaches the browser.
-3. Set `HA_ENTITIES` to the entities you want, for example `light.bedroom,switch.fan,scene.movie`. If it is empty, the first 24 controllable entities are used.
+3. Set `HA_ENTITIES` to the entities you want, for example `light.bedroom,switch.fan,sensor.bedroom_temperature`. If it is empty, the first 24 controllable entities and the first 12 temperature and humidity sensors are used.
 
-Only entities shown on the display can be controlled. Sensors, locks and other types you list are shown read-only.
+Only entities shown on the display can be controlled. Locks and other types you list are shown read-only.
+
+To see readings, add the **Sensors** card. Any `sensor.` entity works there, such as CO2 or power, if you list it in `HA_ENTITIES`. After adding devices to Home Assistant, restart the display so it finds them.
 
 ### Spotify (optional)
 
@@ -145,6 +151,8 @@ Spotify can replace the saved sign-in while it is in use, so use `spotify.json` 
 1. Enable the Google Health API in your Google Cloud project and add its read-only activity, health metrics and sleep scopes to the consent screen.
 2. Google's setup guide asks for a **Web application** OAuth client. Add `http://localhost:3456/oauth2callback` as an authorized redirect URI and download the JSON as `client_secret.json`.
 3. Set `GOOGLE_HEALTH_ENABLED=true` in `.env` and run `node setup-oauth.js` again.
+
+The sleep chart appears on large and full-page Health cards, and on a wide one set to show only Sleep. On other sizes, tap **Last night**. It needs a tracker that records sleep stages. Google does not share its sleep score, so the card shows the percentage of the night you were asleep instead.
 
 You need a personal Google Account with a Google Health profile. While the consent screen is in **Testing**, Google expires the sign-in after 7 days, so publish the app to avoid repeating it.
 
