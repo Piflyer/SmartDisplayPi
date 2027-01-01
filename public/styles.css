@@ -234,6 +234,31 @@ footer {
     overflow-wrap: anywhere;
 }
 
+/* Now playing. Spotify asks for artwork to stay uncropped, with nothing on top */
+#nowPlaying {
+    position: absolute;
+    top: 24px;
+    right: 24px;
+    display: flex;
+    align-items: center;
+    width: 300px;
+    padding: 10px;
+    border-radius: var(--radius);
+    color: var(--ink);
+    background: #fff;
+    transition: transform 0.35s cubic-bezier(0.2, 0, 0, 1), opacity 0.35s, display 0.35s allow-discrete;
+}
+
+#nowPlaying[hidden] { opacity: 0; transform: translateY(-40px); }
+#nowPlaying button { background: none; }
+#nowPlaying .song { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 0 0 0 4px; border-radius: 4px; text-align: left; }
+#nowPlaying span { min-width: 0; }
+#nowPlaying strong,
+#nowPlaying small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#nowPlaying small { font-size: 13px; color: #5f6368; }
+#nowPlaying strong { font-size: 17px; font-weight: 500; }
+#nowPlaying img { width: 64px; height: 64px; object-fit: contain; border-radius: 4px; }
+
 /* Card pages */
 #board {
     display: flex;
@@ -328,6 +353,7 @@ strong.heading { font-size: 24px; font-weight: 400; line-height: 1.2; }
 
 .size-small .not-small,
 .size-wide .not-wide,
+.card:not(.size-large) .only-large,
 .card:not(.size-full) .only-full { display: none; }
 
 /* Editing */
@@ -498,6 +524,29 @@ h4:first-child { margin-top: 0; }
 .summary h3 { display: block; font-size: 16px; font-style: italic; color: inherit; }
 .summary ul { padding-left: 20px; }
 .summary .weather-highlight { color: var(--uv-high, #ffb59c); }
+
+.music { flex: 1; min-height: 0; display: grid; grid-template: 1fr auto / auto minmax(0, 1fr); gap: 4px 14px; }
+.music img { grid-row: 1 / 3; align-self: center; width: 124px; height: 124px; object-fit: contain; border-radius: 4px; }
+.music-info { grid-column: 2; align-self: center; }
+.music:not(:has(img)) > *,
+.size-small .music > * { grid-column: 1 / -1; }
+.music-info strong,
+.music-info small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.music-info strong { font-size: 18px; font-weight: 500; }
+.music-progress { height: 4px; margin-top: 8px; border-radius: 2px; overflow: hidden; background: var(--raised); }
+.music-progress i { display: block; height: 100%; background: var(--text); transform: scaleX(0); transform-origin: left; }
+.music-buttons,
+.music-volume { display: flex; align-items: center; justify-content: space-between; }
+.music button { width: 48px; padding: 0; border-radius: 50%; }
+.size-small .music-buttons { justify-content: space-evenly; }
+
+.size-large .music { display: flex; flex-direction: column; justify-content: space-between; text-align: center; }
+.size-large .music > * { align-self: stretch; }
+.size-large .music img { align-self: center; width: 130px; height: 130px; }
+.size-large .music-buttons { justify-content: space-evenly; }
+.size-large .music-volume { justify-content: center; gap: 16px; }
+
+.device { display: flex; align-items: center; gap: 12px; width: 100%; margin-bottom: 8px; text-align: left; }
 
 .note { margin: auto 0; font-size: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -714,7 +763,8 @@ h4:first-child { margin-top: 0; }
     #keyboard { transform: translateY(100%); }
     .modal .modal-content { transform: var(--away); }
     #toast { transform: translateY(60px); }
-    #soon { opacity: 0; transform: translateY(-40px); }
+    #soon,
+    #nowPlaying { opacity: 0; transform: translateY(-40px); }
 }
 
 /* Night mode */

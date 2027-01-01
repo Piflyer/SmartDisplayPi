@@ -166,6 +166,46 @@ export const CARD_TYPES = {
         },
     },
 
+    music: {
+        name: 'Spotify',
+        icon: 'music',
+        about: 'See and control what is playing',
+        sizes: ['wide', 'large', 'small'],
+        once: true,
+        setup: ({ data }) => !('spotify' in data) && 'Run setup-spotify.js first',
+        render(card, { data, musicError }) {
+            const song = data.spotify;
+            if (!('spotify' in data)) return empty('Run setup-spotify.js to connect Spotify.');
+            if (!data.ok.spotify) return empty('Spotify is not responding');
+            const button = (action, symbol, label, disabled = false, style = '') =>
+                `<button data-do="${action}" class="${style}" aria-label="${label}" ${disabled ? 'disabled' : ''}>${icon(symbol, action === 'previous' ? 'flip' : '')}</button>`;
+            const notice = musicError ? `<p class="notice">${escapeHtml(musicError)}</p>` : '';
+            if (!song) return `${notice}${empty('Nothing is playing')}<div class="row"><button data-do="devices">${icon('speaker')} Choose a device</button></div>`;
+            return `${notice}<div class="music">
+                ${song.art ? `<img class="not-small" src="${escapeHtml(song.art)}" alt="">` : ''}
+                <div class="music-info"><strong>${escapeHtml(song.title)}</strong><small>${escapeHtml(song.artist)}</small>
+                    <div class="music-progress"><i></i></div></div>
+                <div class="music-buttons">
+                    <span class="not-small">${button('previous', 'next', 'Previous', !song.canGoBack)}</span>
+                    ${button('toggle', song.playing ? 'pause' : 'play', song.playing ? 'Pause' : 'Play', false, 'primary')}
+                    ${button('next', 'next', 'Next', !song.canSkip)}
+                    <span class="not-small">${button('devices', 'speaker', 'Choose a device')}</span>
+                </div>
+                <div class="music-volume only-large">${song.volume === null ? '' : `${button('quieter', 'minus', 'Quieter', song.volume === 0)}
+                    <small>Volume ${song.volume}%</small>${button('louder', 'plus', 'Louder', song.volume === 100)}`}</div>
+                <small class="music-device only-large">${song.device ? `Playing on ${escapeHtml(song.device)}` : ''}</small></div>`;
+        },
+        update: (element, app) => app.showProgress(element),
+        actions: {
+            toggle: (element, card, app) => app.playPause(),
+            next: (element, card, app) => app.spotify('next'),
+            previous: (element, card, app) => app.spotify('previous'),
+            quieter: (element, card, app) => app.spotify('volume', { percent: Math.max(0, app.data.spotify.volume - 10) }),
+            louder: (element, card, app) => app.spotify('volume', { percent: Math.min(100, app.data.spotify.volume + 10) }),
+            devices: (element, card, app) => app.openDevices(),
+        },
+    },
+
     health: {
         name: 'Health',
         icon: 'heart',

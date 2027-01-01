@@ -101,6 +101,31 @@ function startFakeHomeAssistant() {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
 }
 
+function fakeSpotify() {
+  const songs = [['Morning Light', 'The Placeholders'], ['A Rather Long Song Title That Keeps Going (Live)', 'Mock Ensemble, Sample Singer']];
+  const devices = [{ id: 'kitchen', name: 'Kitchen speaker', type: 'Speaker' }, { id: 'phone', name: 'Phone', type: 'Smartphone' }];
+  const art = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect width="300" height="300" fill="#e4572e"/><circle cx="150" cy="150" r="90" fill="#ffc914"/></svg>')}`;
+  const now = { index: 0, playing: true, startedAt: Date.now() - 60000, position: 0, volume: 40, device: 'kitchen' };
+  const skip = (by) => Object.assign(now, { index: (now.index + by + songs.length) % songs.length, startedAt: Date.now(), position: 0 });
+  const actions = {
+    play: () => Object.assign(now, { playing: true, startedAt: Date.now() - now.position }),
+    pause: () => Object.assign(now, { playing: false, position: Date.now() - now.startedAt }),
+    next: () => skip(1),
+    previous: () => skip(-1),
+    volume: ({ percent }) => { now.volume = percent; },
+    device: ({ id }) => { now.device = id; },
+  };
+  return {
+    getState: async () => ({
+      id: String(now.index), playing: now.playing, title: songs[now.index][0], artist: songs[now.index][1], art, duration: 200000,
+      startedAt: now.playing ? now.startedAt : null, position: now.playing ? null : now.position,
+      device: devices.find((d) => d.id === now.device).name, volume: now.volume, canSkip: true, canGoBack: true,
+    }),
+    getDevices: async () => devices.map((d) => ({ ...d, active: d.id === now.device })),
+    control: async (action, options) => actions[action](options),
+  };
+}
+
 startFakeHomeAssistant().then((haPort) => {
   // MOCK_HA_URL=http://127.0.0.1:1 shows how an unreachable HA looks.
   const url = process.env.MOCK_HA_URL || `http://127.0.0.1:${haPort}`;
@@ -128,6 +153,7 @@ startFakeHomeAssistant().then((haPort) => {
         credit: 'Mock Photographer',
         body: landscape(width, height),
       }),
+      spotify: fakeSpotify(),
       ha: createHomeAssistant({ url, token: TOKEN, entities: 'light.bedroom,light.desk,switch.fan,scene.movie,sensor.temperature' }),
     },
   });

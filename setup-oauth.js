@@ -2,11 +2,10 @@
 // token.json to the Pi. Use --force to sign in again.
 const crypto = require('crypto');
 const fs = require('fs');
-const http = require('http');
 const path = require('path');
-const { spawn } = require('child_process');
 require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
 const { getJson } = require('./lib/http');
+const { receiveCode } = require('./lib/sign-in');
 const { createGoogle, CALENDAR_SCOPE, HEALTH_SCOPES, TOKEN_URL } = require('./lib/google');
 
 const TOKEN_PATH = path.join(__dirname, 'token.json');
@@ -18,34 +17,6 @@ function hasUsableToken() {
   // Tokens from before scopes were recorded only ever had the calendar scope.
   const granted = JSON.parse(fs.readFileSync(TOKEN_PATH, 'utf8')).scopes || [CALENDAR_SCOPE];
   return SCOPES.every((scope) => granted.includes(scope));
-}
-
-function openBrowser(url) {
-  const command = { darwin: 'open', win32: 'explorer' }[process.platform] || 'xdg-open';
-  spawn(command, [url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
-}
-
-// Waits for Google to redirect back to this machine with the code.
-function receiveCode({ redirect, port, buildUrl, state }) {
-  return new Promise((resolve, reject) => {
-    const server = http.createServer((req, res) => {
-      const url = new URL(req.url, 'http://localhost');
-      if (url.searchParams.get('state') !== state) return res.writeHead(404).end();
-      const code = url.searchParams.get('code');
-      res.setHeader('Connection', 'close');
-      res.end(code ? 'Signed in. You can close this tab.' : 'Sign-in was not completed.');
-      server.close();
-      if (code) resolve({ code, redirectUri: redirect(server.port) });
-      else reject(new Error(`Google returned: ${url.searchParams.get('error')}`));
-    });
-    server.on('error', reject);
-    server.listen(port, 'localhost', () => {
-      server.port = server.address().port;
-      const url = buildUrl(redirect(server.port));
-      console.log(`Open this address if your browser does not:\n\n${url}\n`);
-      openBrowser(url);
-    });
-  });
 }
 
 async function signIn() {

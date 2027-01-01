@@ -10,6 +10,7 @@ import { bindWheels, openWheels, TIME_COLUMNS, timeToWheels, wheelsToTime } from
 const PHOTO_MS = 2 * 60 * 1000;
 const SETTINGS = { photoQuery: '', userName: '', latitude: '', longitude: '', nightStart: '', nightEnd: '', idleMinutes: '5', summaryEnabled: true };
 const SOON_MS = 60 * 60 * 1000;
+const PAUSED_MS = 5 * 60 * 1000;
 const MOVE_MS = 350;
 const EASING = 'cubic-bezier(0.2, 0, 0, 1)'; // quick start, soft landing
 const SIZES = { small: [1, 1], wide: [2, 1], large: [2, 2], full: [4, 2] }; // columns, rows
@@ -66,6 +67,7 @@ class SmartDisplay {
         this.bindEvents();
         this.connect();
         this.everyMinute();
+        setInterval(() => { if (this.page && this.data.spotify?.playing) this.showProgress($('grid')); }, 1000);
     }
 
     // ---- Data: one EventSource instead of a polling loop per card ----
@@ -192,7 +194,7 @@ class SmartDisplay {
 
     goTo(page, direction = Math.sign(page - this.page)) {
         this.touchedAt = Date.now();
-        this.haError = '';
+        this.haError = this.musicError = '';
         if (page === this.page) return this.render();
         this.startMove(page, direction);
         this.settleMove(true);
@@ -356,11 +358,24 @@ class SmartDisplay {
         const soon = this.renderSoon();
         const events = upcoming(this.data.calendar, 24).filter((e) => !soon.some((s) => s.summary === e.summary && +s.from === +e.from));
         const next = events.find((e) => !e.allDay) || events[0];
+        this.renderNowPlaying();
         $('nextEvent').hidden = !next;
         if (next) {
             const when = next.allDay ? 'Today' : next.from <= new Date() ? 'Now' : formatTime(next.from);
             this.fill($('nextEvent'), `${icon('calendar')}<span>${when} · ${escapeHtml(next.short || next.summary || 'Untitled event')}</span>`);
         }
+    }
+
+    // Shown while music plays, and for a few minutes after a pause.
+    renderNowPlaying() {
+        const song = this.data.ok.spotify && this.data.spotify;
+        if (song?.playing) this.playedAt = Date.now();
+        const shown = song && Date.now() - (this.playedAt || 0) < PAUSED_MS;
+        $('nowPlaying').hidden = !shown;
+        if (!shown) return;
+        this.fill($('nowPlaying'), `<button class="song" data-command="music">${song.art ? `<img src="${escapeHtml(song.art)}" alt="">` : ''}
+            <span><small>Spotify</small><strong>${escapeHtml(song.title)}</strong><small>${escapeHtml(song.artist)}</small></span></button>
+            <button data-command="playPause" aria-label="${song.playing ? 'Pause' : 'Play'}">${icon(song.playing ? 'pause' : 'play')}</button>`);
     }
 
     // Events that start within the hour, on a card in the corner.
@@ -537,6 +552,8 @@ class SmartDisplay {
             home: () => this.openPanel('homePanel'),
             agenda: () => this.goTo(this.pageOf((card) => card.type === 'agenda') || 1),
             timer: () => this.goToType('timer'),
+            music: () => this.goTo(this.pageOf((card) => card.type === 'music') || 1),
+            playPause: () => this.playPause(),
             edit: () => this.setEditing(true),
             done: () => this.setEditing(false),
             add: () => this.openPicker(),
@@ -561,10 +578,11 @@ class SmartDisplay {
                 if (target.closest('#ambient')) this.goTo(1);
                 return;
             }
-            const { command, add, close, remove, field, time, do: action } = button.dataset;
+            const { command, add, close, remove, field, time, device, do: action } = button.dataset;
             if (command) { this.closeModals(); commands[command](); }
             else if (close !== undefined) this.closeModal(button.closest('.modal'));
             else if (time) this.pickTime(time);
+            else if (device) { this.closeModals(); this.spotify('device', { id: device }); }
             else if (add) this.addCard(add);
             else if (remove !== undefined) { this.closeModals(); this.removeCard(this.editingId); }
             else if (field) this.onEditorInput(button);
@@ -695,6 +713,48 @@ class SmartDisplay {
         }
         button.classList.remove('busy');
         this.render();
+    }
+
+    async spotify(action, options = {}) {
+        try {
+            const response = await fetch(`/api/spotify/${action}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(options),
+            });
+            this.musicError = response.ok ? '' : (await response.json()).error;
+        } catch {
+            this.musicError = 'The display server is not responding.';
+        }
+        if (this.musicError && this.page === 0) this.toast(this.musicError);
+        this.render();
+    }
+
+    playPause() {
+        this.spotify(this.data.spotify?.playing ? 'pause' : 'play');
+    }
+
+    async openDevices() {
+        this.openSheet('Play on', '<p class="empty">Looking for devices...</p>');
+        const open = $('sheetBody').firstElementChild;
+        let html = '<p class="empty">Could not reach Spotify.</p>';
+        try {
+            const response = await fetch('/api/spotify/devices');
+            if (response.ok) {
+                html = (await response.json()).map((d) => `<button data-device="${escapeHtml(d.id)}" class="device ${d.active ? 'primary' : ''}">
+                    ${icon('speaker')} <span>${escapeHtml(d.name)}</span></button>`).join('')
+                    || '<p class="empty">No devices found. Open Spotify on your phone or speaker first.</p>';
+            }
+        } catch { /* shown below */ }
+        if (open.isConnected) $('sheetBody').innerHTML = html;
+    }
+
+    showProgress(element) {
+        const song = this.data.spotify;
+        const bar = element.querySelector('.music-progress i');
+        if (!bar || !song) return;
+        const position = song.playing ? Date.now() - song.startedAt : song.position;
+        bar.style.transform = `scaleX(${song.duration ? Math.min(1, position / song.duration) : 0})`;
     }
 
     // Once per hour, and only when a summary card is on screen.

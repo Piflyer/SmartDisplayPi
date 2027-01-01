@@ -9,7 +9,7 @@ Turn your Raspberry Pi into a beautiful, Nest Hub-style smart display! This proj
 ## Screenshots
 
 <div align="center">
-  <img src="images/photo-screen.png" alt="Photo screen with clock, weather and a card for an event within the hour" width="600">
+  <img src="images/photo-screen.png" alt="Photo screen with clock, weather, an upcoming event and the current song" width="600">
   <p><em>Photo screen</em></p>
 
   <img src="images/cards.png" alt="A page of cards" width="600">
@@ -26,6 +26,7 @@ Turn your Raspberry Pi into a beautiful, Nest Hub-style smart display! This proj
 
 - **Photo screen**: an Unsplash photo with the clock, weather and your next event. The display returns to it after 5 minutes without a touch, unless a timer is running.
 - **Coming up**: events starting within the hour appear on a white card in the top left corner with a countdown; tap it for the calendar. With a Gemini key, long titles are shortened here; the Calendar card keeps them in full
+- **Now playing**: the current Spotify song appears in the top right corner, with a pause button
 - **Card pages**: arrange cards to suit you, on a plain background that follows the sun: white at midday, black at night, sunrise and sunset colours in between
 - **Home control**: every allowed Home Assistant button, one swipe away
 - **Night mode**: dim red clock on black, on a schedule or from quick settings; tap to wake
@@ -47,6 +48,7 @@ Without a touchscreen, use the arrow keys, or click the bar at the bottom of the
 | Calendar | The next 24 hours or 7 days from Google Calendar |
 | Home controls | The Home Assistant buttons you pick; add one card per room |
 | Timer | Countdown and Pomodoro; tap the time to set any length. The screen flashes when it ends |
+| Spotify | The current song on any device, with play, skip, volume and device buttons (optional) |
 | Health | Steps, resting pulse and sleep from Google Health (optional) |
 | Daily summary | Written by Google Gemini, opened every hour (optional) |
 | Note | Your own text |
@@ -128,6 +130,16 @@ Changes save as you go to `cards.json` and appear on every connected display. Ta
 
 Only entities shown on the display can be controlled. Sensors, locks and other types you list are shown read-only.
 
+### Spotify (optional)
+
+Controlling playback needs Spotify Premium.
+
+1. Create an app in the [Spotify dashboard](https://developer.spotify.com/dashboard) with the **Web API** and the redirect URI `http://127.0.0.1:8898/callback`.
+2. On a computer with a browser, set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` in `.env` and run `node setup-spotify.js`.
+3. Move `spotify.json` to the Pi, restart the server and add the Spotify card.
+
+Spotify can replace the saved sign-in while it is in use, so use `spotify.json` on one device only and do not overwrite the Pi's copy later. Spotify ends the sign-in after 180 days; repeat steps 2 and 3 then.
+
 ### Google Health (optional)
 
 1. Enable the Google Health API in your Google Cloud project and add its read-only activity, health metrics and sleep scopes to the consent screen.
@@ -166,12 +178,14 @@ The server caches every source in memory and pushes one JSON snapshot to the dis
 | Calendar | 15 minutes |
 | Health | 20 minutes |
 | Home Assistant | 30 seconds, and after each button press |
+| Spotify | 5 seconds while playing, 15 seconds otherwise |
 
 ```
 SmartDisplayPi/
 ├── server.js             # Routes and startup
 ├── lib/                  # Cache and SSE, saved cards, Google, Home Assistant, photos, summary, weather
 ├── setup-oauth.js        # One-time Google sign-in
+├── setup-spotify.js      # One-time Spotify sign-in
 ├── test-server.js        # The real app with mock data and a fake Home Assistant
 ├── public/               # cards.js (card types), app.js (pages, editing), styles.css, index.html
 ├── cards.json            # Your card layout (created when you first edit)
@@ -189,6 +203,8 @@ SmartDisplayPi/
 | `GET /api/ha/states` | Entities on the display and whether HA is online |
 | `POST /api/ha/:domain/:service` | Calls a service; JSON body with `entity_id` |
 | `GET /api/cards`, `PUT /api/cards` | The card list, in order |
+| `GET /api/spotify/devices` | Spotify Connect devices |
+| `POST /api/spotify/:action` | `play`, `pause`, `next`, `previous`, `volume` or `device`; JSON body |
 | `GET /api/weather` | Current, hourly and 5-day weather; optional `?lat=&lon=` |
 | `GET /api/calendar/events` | Next 24 hours |
 | `GET /api/calendar/agenda` | Next 7 days |

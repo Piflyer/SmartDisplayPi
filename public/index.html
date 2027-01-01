@@ -34,6 +34,12 @@
         <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 17.5c0-2-3-3.5-3-7.5a6 6 0 0 1 12 0c0 4-3 5.5-3 7.5zM10 21h4"/></symbol>
         <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v8M7 6.2a8 8 0 1 0 10 0"/></symbol>
         <symbol id="i-delete" viewBox="0 0 24 24"><path d="M9 5h12v14H9l-6-7zM12 9.5l5 5M17 9.5l-5 5"/></symbol>
+        <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></symbol>
+        <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z" fill="currentColor"/></symbol>
+        <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></symbol>
+        <symbol id="i-next" viewBox="0 0 24 24"><path d="M5 5l10 7-10 7z" fill="currentColor"/><path d="M19 5v14"/></symbol>
+        <symbol id="i-speaker" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2"/><circle cx="12" cy="14.5" r="3.5"/><path d="M12 6.5v.1"/></symbol>
+        <symbol id="i-minus" viewBox="0 0 24 24"><path d="M4 12h16"/></symbol>
         <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M12 21V3M5 10l7-7 7 7"/></symbol>
     </svg>
 
@@ -44,6 +50,7 @@
 
         <!-- At rest: the photo and a clock. Tap for cards, swipe up or down for panels -->
         <section id="ambient">
+            <div id="nowPlaying" hidden></div>
             <button id="soon" data-command="agenda" hidden></button>
             <footer>
                 <div class="status"></div>

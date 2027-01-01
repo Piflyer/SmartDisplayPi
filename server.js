@@ -9,12 +9,12 @@ const clamp = (value, fallback, min, max) => {
   return Number.isFinite(n) && n > 0 ? Math.min(Math.max(n, min), max) : fallback;
 };
 
-// sources: { weather, calendar, tasks, photo, summary, shorten?, health?, ha? }
+// sources: { weather, calendar, tasks, photo, summary, shorten?, health?, ha?, spotify? }
 function createApp({ sources, config, location, cardsFile }) {
   const app = express();
   const cards = createCardStore({
     file: cardsFile,
-    defaults: defaultCards({ ha: sources.ha, health: sources.health, summary: config.summary }),
+    defaults: defaultCards({ ha: sources.ha, health: sources.health, summary: config.summary, spotify: sources.spotify }),
   });
   const hub = createHub({ sources, config, cards });
 
@@ -95,6 +95,18 @@ function createApp({ sources, config, location, cardsFile }) {
     setTimeout(readBack, 1500).unref();
   }));
 
+  const requireSpotify = (req, res, next) =>
+    (sources.spotify ? next() : res.status(503).json({ error: 'Run setup-spotify.js first' }));
+
+  app.get('/api/spotify/devices', requireSpotify, route(async (req, res) => res.json(await sources.spotify.getDevices())));
+
+  app.post('/api/spotify/:action', requireSpotify, requireJson, express.json({ limit: '1kb' }), route(async (req, res) => {
+    await sources.spotify.control(req.params.action, req.body);
+    res.json({ ok: true });
+    // Spotify takes a moment to report the change, so look twice.
+    for (const wait of [400, 2000]) setTimeout(hub.readSpotify, wait).unref();
+  }));
+
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error);
     res.status(error.status || 500).json({ error: 'Bad request' });
@@ -109,6 +121,7 @@ function start() {
   const { createGoogle } = require('./lib/google');
   const { createHomeAssistant } = require('./lib/home-assistant');
   const { createPhotos } = require('./lib/photos');
+  const { createSpotify } = require('./lib/spotify');
   const { createSummary } = require('./lib/summary');
   const { createShortener } = require('./lib/titles');
   const { getWeather } = require('./lib/weather');
@@ -118,6 +131,12 @@ function start() {
     google = createGoogle(path.join(__dirname, 'token.json'));
   } catch (error) {
     console.error('Could not read token.json:', error.message);
+  }
+  let spotify = null;
+  try {
+    spotify = createSpotify(path.join(__dirname, 'spotify.json'));
+  } catch (error) {
+    console.error('Could not read spotify.json:', error.message);
   }
   const ha = createHomeAssistant({ url: env.HA_URL, token: env.HA_TOKEN, entities: env.HA_ENTITIES });
   const health = google && env.GOOGLE_HEALTH_ENABLED === 'true' ? google.health : null;
@@ -141,6 +160,7 @@ function start() {
       shorten: gemini.apiKey ? createShortener(gemini) : null,
       health,
       ha,
+      spotify,
     },
   });
 
@@ -150,7 +170,7 @@ function start() {
   app.listen(port, host, () => {
     const state = (on) => (on ? 'on' : 'off');
     console.log(`Smart Display on http://${host}:${port}`);
-    console.log(`Google ${state(google)}, Health ${state(health)}, Home Assistant ${state(ha)}, Gemini ${state(env.GEMINI_API_KEY)}, Unsplash ${state(env.UNSPLASH_ACCESS_KEY)}`);
+    console.log(`Google ${state(google)}, Health ${state(health)}, Home Assistant ${state(ha)}, Spotify ${state(spotify)}, Gemini ${state(env.GEMINI_API_KEY)}, Unsplash ${state(env.UNSPLASH_ACCESS_KEY)}`);
   });
 }
 

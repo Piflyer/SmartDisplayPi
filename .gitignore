@@ -19,6 +19,9 @@ google-service-account-key.json
 token.json
 client_secret.json
 
+# Spotify sign-in
+spotify.json*
+
 # Logs
 logs
 *.log
